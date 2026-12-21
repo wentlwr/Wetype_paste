@@ -128,7 +128,10 @@ jobs:
 
       - name: Install protoc (macOS)
         if: runner.os == 'macOS'
-        run: brew install protobuf
+        uses: arduino/setup-protoc@v3
+        with:
+          version: '27.5'
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Install protoc (Windows)
         if: runner.os == 'Windows'
