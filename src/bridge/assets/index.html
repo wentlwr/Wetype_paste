@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f2f5fa" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0d1117" media="(prefers-color-scheme: dark)">
+  <meta name="format-detection" content="telephone=no">
+  <title>微粘贴 · 手机桥接</title>
+  <link rel="stylesheet" href="/app.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="8" y="3" width="8" height="4" rx="1.5"></rect>
+            <path d="M8.5 5H6.5A1.5 1.5 0 0 0 5 6.5v13A1.5 1.5 0 0 0 6.5 21h11a1.5 1.5 0 0 0 1.5-1.5v-13A1.5 1.5 0 0 0 17.5 5h-2"></path>
+            <path d="M8.5 11h7"></path>
+            <path d="M8.5 15h4.5"></path>
+          </svg>
+        </span>
+        <div>
+          <h1>微粘贴</h1>
+          <p class="subtitle">局域网手机剪贴板桥接</p>
+        </div>
+      </div>
+      <div id="status-badge" class="badge badge-idle" role="status" aria-live="polite">
+        <span class="dot" aria-hidden="true"></span>
+        <span id="status-text">未加入</span>
+      </div>
+    </header>
+
+    <main>
+      <section id="join-panel" class="card">
+        <div class="card-head">
+          <h2>加入这台电脑</h2>
+        </div>
+        <p class="hint">
+          在电脑上运行 <code>wetype-paste phone</code>，用手机扫描显示的二维码，或把加入链接粘贴到下面。手机与电脑需要在同一个局域网内。
+        </p>
+        <form id="join-form" class="form" novalidate>
+          <label class="field" for="join-token">
+            <span class="field-label">一次性加入链接或令牌</span>
+            <textarea
+              id="join-token"
+              class="input"
+              rows="2"
+              autocomplete="off"
+              autocapitalize="off"
+              autocorrect="off"
+              spellcheck="false"
+              placeholder="粘贴电脑上显示的加入链接，或直接输入一次性令牌"
+            ></textarea>
+          </label>
+          <label class="field" for="join-name">
+            <span class="field-label">设备名称（可选）</span>
+            <input
+              id="join-name"
+              class="input"
+              type="text"
+              maxlength="24"
+              autocomplete="off"
+              placeholder="手机"
+            >
+          </label>
+          <p id="join-error" class="form-error hidden" role="alert"></p>
+          <button id="join-button" class="btn btn-primary btn-block" type="submit">加入这台电脑</button>
+        </form>
+        <p class="hint" style="margin:14px 0 0;">
+          加入链接 5 分钟内有效，且只能使用一次；加入后本机会记住凭证，下次直接打开即可连接。
+        </p>
+      </section>
+
+      <section id="main-panel" class="hidden">
+        <div class="card device-card">
+          <span class="device-avatar" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="4" width="18" height="12" rx="2"></rect>
+              <path d="M8 20h8"></path>
+              <path d="M12 16v4"></path>
+            </svg>
+          </span>
+          <div class="device-info">
+            <div class="device-label">已连接电脑</div>
+            <div id="pc-name" class="device-name">电脑</div>
+          </div>
+          <button id="leave-button" class="btn btn-ghost btn-small" type="button">退出本机</button>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>发送到电脑</h2>
+          </div>
+          <label class="sr-only" for="send-text">要发送到电脑的文字</label>
+          <textarea
+            id="send-text"
+            class="input textarea"
+            rows="4"
+            autocomplete="off"
+            autocapitalize="sentences"
+            placeholder="输入或粘贴要发到电脑剪贴板的文字"
+          ></textarea>
+          <div class="send-row">
+            <span id="send-status" class="send-status" role="status" aria-live="polite"></span>
+            <button id="send-button" class="btn btn-primary" type="button" disabled>发送</button>
+          </div>
+          <p class="hint" style="margin:14px 0 0;">
+            发送成功后文字会写入电脑剪贴板，并同步到其他已连接的手机。
+          </p>
+        </div>
+
+        <div id="clip-panel" class="card clip-panel">
+          <div class="card-head">
+            <h2>电脑剪贴板</h2>
+            <button id="copy-button" class="btn btn-soft btn-small" type="button" disabled>复制</button>
+          </div>
+          <p id="clip-empty" class="empty">电脑剪贴板还没有内容，在电脑上复制点什么吧。</p>
+          <div id="clip-text" class="clip-text hidden" tabindex="0"></div>
+          <div class="clip-meta">
+            <span id="clip-origin" class="tag hidden"></span>
+            <span id="clip-time" class="meta-time"></span>
+          </div>
+        </div>
+
+        <p class="footnote">局域网内点对点传输。电脑关闭手机桥接或退出程序后，本页会自动重连，恢复后可继续使用。</p>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

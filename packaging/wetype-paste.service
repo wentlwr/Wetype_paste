@@ -1,0 +1,30 @@
+# Linux systemd user unit for wetype-paste (v0.3).
+# Installed to ~/.config/systemd/user/wetype-paste.service by packaging/install.sh.
+#
+# Logging: the service runs in the foreground and logs to stdout/stderr, which
+# journald captures. Do NOT add --log-file here:
+#   journalctl --user -u wetype-paste -f
+#
+# WantedBy=default.target keeps `systemctl --user enable` reliable on minimal
+# setups where graphical-session.target does not exist. After=graphical-session.target
+# is only an ordering hint; systemd ignores the ordering when the target is absent,
+# so the unit still starts. On Wayland/X11, session_env.rs picks up the session
+# environment (WAYLAND_DISPLAY etc.) once the user session is up.
+#
+# packaging/install.sh rewrites ExecStart= and Environment=PATH= to the actual
+# install directory (default ~/.local/bin) and appends --no-bridge on request.
+
+[Unit]
+Description=WeType Paste clipboard sync
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/wetype-paste run --poll-interval 1
+Restart=on-failure
+RestartSec=3
+Environment=RUST_BACKTRACE=1
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+
+[Install]
+WantedBy=default.target
