@@ -200,7 +200,7 @@ jobs:
           retention-days: 7
 
   build-android:
-    name: Build android-aarch64
+    name: Build android
     needs: prepare
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -244,12 +244,14 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.92.0
-          targets: aarch64-linux-android
+
+      - name: Install Android Rust targets
+        run: rustup target add aarch64-linux-android armv7-linux-androideabi
 
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
         with:
-          key: android-aarch64
+          key: android
 
       - name: Build Rust core and release APK
         run: |
@@ -262,19 +264,24 @@ jobs:
           echo "sdk.dir=$SDK_ROOT" > local.properties
           ./gradlew --no-daemon :app:assembleRelease
 
-      - name: Package release APK
+      - name: Package release APKs
         run: |
           set -euo pipefail
           mkdir -p dist
-          asset="dist/wetype-paste-${VERSION}-android-aarch64.apk"
-          cp android/app/build/outputs/apk/release/app-release.apk "$asset"
-          ls -lh "$asset"
+          out_dir="android/app/build/outputs/apk/release"
+          arm64_apk="dist/wetype-paste-${VERSION}-android-arm64-v8a.apk"
+          universal_apk="dist/wetype-paste-${VERSION}-android-universal.apk"
+          cp "$out_dir/app-arm64-v8a-release.apk" "$arm64_apk"
+          cp "$out_dir/app-universal-release.apk" "$universal_apk"
+          ls -lh "$arm64_apk" "$universal_apk"
 
-      - name: Upload release APK
+      - name: Upload release APKs
         uses: actions/upload-artifact@v4
         with:
-          name: release-android-aarch64
-          path: dist/wetype-paste-${{ needs.prepare.outputs.version }}-android-aarch64.apk
+          name: release-android
+          path: |
+            dist/wetype-paste-${{ needs.prepare.outputs.version }}-android-arm64-v8a.apk
+            dist/wetype-paste-${{ needs.prepare.outputs.version }}-android-universal.apk
           if-no-files-found: error
           retention-days: 7
 
@@ -299,8 +306,8 @@ jobs:
           set -euo pipefail
           cd dist
           count="$(find . -maxdepth 1 -type f -name 'wetype-paste-*' | wc -l)"
-          if [ "$count" -ne 6 ]; then
-            echo "::error::期望 6 个发布归档（5 个桌面归档 + 1 个 Android APK），实际找到 $count 个"
+          if [ "$count" -ne 7 ]; then
+            echo "::error::期望 7 个发布归档（5 个桌面归档 + 2 个 Android APK），实际找到 $count 个"
             ls -la
             exit 1
           fi

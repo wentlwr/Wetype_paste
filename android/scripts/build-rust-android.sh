@@ -7,38 +7,55 @@ HOST_TAG="linux-x86_64"
 TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/$HOST_TAG"
 CARGO="${CARGO_HOME:-$HOME/.cargo}/bin/cargo"
 RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-1.92.0}"
-TARGET="aarch64-linux-android"
 API_LEVEL=29
-LINKER="$TOOLCHAIN/bin/aarch64-linux-android${API_LEVEL}-clang"
 
 if [[ ! -x "$CARGO" ]]; then
   CARGO="$(command -v cargo)"
 fi
-if [[ ! -x "$LINKER" ]]; then
-  echo "Android NDK linker is missing: $LINKER" >&2
+if [[ ! -d "$TOOLCHAIN/bin" ]]; then
+  echo "Android NDK toolchain is missing: $TOOLCHAIN/bin" >&2
   exit 1
 fi
 
 export ANDROID_NDK_HOME="$NDK"
 export ANDROID_NDK_ROOT="$NDK"
-export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$LINKER"
-export CC_aarch64_linux_android="$LINKER"
-export AR_aarch64_linux_android="$TOOLCHAIN/bin/llvm-ar"
-export RANLIB_aarch64_linux_android="$TOOLCHAIN/bin/llvm-ranlib"
 export PATH="$TOOLCHAIN/bin:$PATH"
 
+TARGETS=(
+  "aarch64-linux-android:aarch64-linux-android${API_LEVEL}-clang:arm64-v8a"
+  "armv7-linux-androideabi:armv7a-linux-androideabi${API_LEVEL}-clang:armeabi-v7a"
+)
+
 cd "$ROOT"
-"$CARGO" "+$RUSTUP_TOOLCHAIN" build \
-  --manifest-path core/Cargo.toml \
-  --target "$TARGET" \
-  --release
 
-OUT="target/$TARGET/release/libwetype_core.so"
-DEST="app/src/main/jniLibs/arm64-v8a/libwetype_core.so"
-mkdir -p "$(dirname "$DEST")"
-cp "$OUT" "$DEST"
+for entry in "${TARGETS[@]}"; do
+  IFS=: read -r target linker_name abi <<<"$entry"
+  linker="$TOOLCHAIN/bin/$linker_name"
+  if [[ ! -x "$linker" ]]; then
+    echo "Android NDK linker is missing: $linker" >&2
+    exit 1
+  fi
 
-echo "Built $DEST"
-if command -v readelf >/dev/null 2>&1; then
-  readelf -lW "$DEST" | awk '/ LOAD / {print "LOAD align=" $NF}'
-fi
+  lower="${target//-/_}"
+  upper="${lower^^}"
+  export "CARGO_TARGET_${upper}_LINKER=$linker"
+  export "CC_${lower}=$linker"
+  export "CXX_${lower}=$TOOLCHAIN/bin/${linker_name}++"
+  export "AR_${lower}=$TOOLCHAIN/bin/llvm-ar"
+  export "RANLIB_${lower}=$TOOLCHAIN/bin/llvm-ranlib"
+
+  "$CARGO" "+$RUSTUP_TOOLCHAIN" build \
+    --manifest-path core/Cargo.toml \
+    --target "$target" \
+    --release
+
+  out="target/$target/release/libwetype_core.so"
+  dest="app/src/main/jniLibs/$abi/libwetype_core.so"
+  mkdir -p "$(dirname "$dest")"
+  cp "$out" "$dest"
+
+  echo "Built $dest"
+  if command -v readelf >/dev/null 2>&1; then
+    readelf -lW "$dest" | awk '/ LOAD / {print "LOAD align=" $NF}'
+  fi
+done

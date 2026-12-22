@@ -10,10 +10,16 @@ android {
         applicationId = "com.wetype.link"
         minSdk = 29
         targetSdk = 36
-        versionCode = 6
-        versionName = "0.4.0"
-        ndk {
-            abiFilters += "arm64-v8a"
+        versionCode = 7
+        versionName = "0.4.1"
+    }
+
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a")
+            isUniversalApk = true
         }
     }
 

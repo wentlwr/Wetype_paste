@@ -133,12 +133,14 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.92.0
-          targets: aarch64-linux-android
+
+      - name: Install Android Rust targets
+        run: rustup target add aarch64-linux-android armv7-linux-androideabi
 
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
         with:
-          key: android-aarch64
+          key: android
 
       - name: Test Android Rust core
         run: cargo test --manifest-path android/Cargo.toml --locked
@@ -164,7 +166,7 @@ jobs:
         with:
           name: android-apk
           path: |
-            android/app/build/outputs/apk/debug/app-debug.apk
-            android/app/build/outputs/apk/release/app-release.apk
+            android/app/build/outputs/apk/debug/*.apk
+            android/app/build/outputs/apk/release/*.apk
           if-no-files-found: error
           retention-days: 7

@@ -42,7 +42,8 @@
 | macOS（Apple M 系列芯片） | `wetype-paste-x.y.z-macos-aarch64.tar.gz` |
 | Linux（常见 x86_64） | `wetype-paste-x.y.z-linux-x86_64.tar.gz` |
 | Linux（ARM64） | `wetype-paste-x.y.z-linux-aarch64.tar.gz` |
-| Android 手机（ARM64） | `wetype-paste-x.y.z-android-aarch64.apk` |
+| Android 手机（ARM64 / 64 位） | `wetype-paste-x.y.z-android-arm64-v8a.apk` |
+| Android 手机（Universal 通用包，含 64 位与 32 位 ARM） | `wetype-paste-x.y.z-android-universal.apk` |
 
 压缩包里已经包含安装脚本、运行程序和说明；下载页的 `SHA256SUMS.txt` 可用来核对文件是否完整。
 
@@ -51,7 +52,7 @@
 - Windows：Windows 10/11，64 位。
 - macOS：Intel 或 Apple Silicon。
 - Linux：64 位或 ARM64，图形桌面环境（X11 或 Wayland）；命令行的剪贴板读写需要 `wl-clipboard`（Wayland）或 `xclip` / `xsel`（X11）。
-- Android 应用：Android 10 及以上、ARM64 手机，且安装了可用的 [LSPosed](https://github.com/LSPosed/LSPosed)。应用目前使用调试签名，适合自用与测试。
+- Android 应用：Android 10 及以上、ARM 手机（近年的 64 位手机用 `...-android-arm64-v8a.apk`，不确定或 32 位老设备用 `...-android-universal.apk`），且安装了可用的 [LSPosed](https://github.com/LSPosed/LSPosed)。应用目前使用调试签名，适合自用与测试。
 
 > 只使用模式 B 时，Android 手机不需要安装 APK、不需要 LSPosed，也不需要 root。
 
@@ -310,7 +311,7 @@ Android 应用的身份和配对信息保存在 App 自己的私有存储里，�
 
 **前置操作：在 LSPosed 里启用模块**
 
-1. 手机已安装并正常工作着 LSPosed。用文件管理器或 `adb install -r wetype-paste-x.y.z-android-aarch64.apk` 安装 APK。
+1. 手机已安装并正常工作着 LSPosed。用文件管理器或 `adb install -r wetype-paste-x.y.z-android-arm64-v8a.apk`（32 位设备或不确认架构时改用 `...-android-universal.apk`）安装 APK。
 2. 打开 LSPosed 管理器 → 模块 → 找到 **WeType Paste** → 启用模块。
 3. 在作用域中勾选 **系统框架 / System Framework**，保存。
 4. 重启手机。
@@ -323,7 +324,7 @@ Android 应用的身份和配对信息保存在 App 自己的私有存储里，�
 
 **系统要求与说明**
 
-- Android 10 及以上，ARM64 手机。
+- Android 10 及以上、ARM 手机；64 位手机用 `arm64-v8a` 包，32 位或不确定时用 `universal` 包（同时包含 `arm64-v8a` 与 `armeabi-v7a` 原生库）。
 - 必须能使用 LSPosed（通常需要解锁 Bootloader / root，具体刷机步骤不在本项目范围）。
 - 只同步文本，单条最大 `256 KiB`。
 - 当前 APK 为项目自行构建的调试签名包，适合个人使用和测试。
@@ -369,14 +370,14 @@ bash packaging/build-release.sh
 Android 端需要 Rust Android 目标、Android SDK（compileSdk/buildTools 36）、NDK `27.2.12479018` 和 JDK 17：
 
 ```bash
-rustup target add aarch64-linux-android
+rustup target add aarch64-linux-android armv7-linux-androideabi
 # ANDROID_NDK_HOME 指向 NDK 目录，若安装在默认位置也可直接运行
 export ANDROID_NDK_HOME=/你的路径/android-ndk-r27c
 bash android/scripts/build-rust-android.sh
 cd android && ./gradlew assembleRelease
 ```
 
-产物在 `android/app/build/outputs/apk/release/app-release.apk`。Gradle 依赖和 Android 构建配置在 `android/` 下，CI 会自动执行桌面各平台、Android core 与 APK 的构建测试。
+产物在 `android/app/build/outputs/apk/release/` 目录下，包含 `app-arm64-v8a-release.apk`（64 位）、`app-armeabi-v7a-release.apk`（32 位）和 `app-universal-release.apk`（通用包）。Gradle 依赖和 Android 构建配置在 `android/` 下，CI 会自动执行桌面各平台、Android core 与 APK 的构建测试。
 
 仓库结构速览：
 
