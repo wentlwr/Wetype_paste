@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 620" width="1200" height="620" role="img">
+<defs>
+  <style>
+    .zh { font-family: "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC", sans-serif; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  </style>
+  <filter id="sh" x="-10%" y="-10%" width="120%" height="130%"><feDropShadow dx="0" dy="5" stdDeviation="9" flood-color="#183a32" flood-opacity="0.09"/></filter>
+</defs>
+<rect width="1200" height="620" rx="34" fill="#f6faf8"/>
+<text x="64" y="82" class="zh" font-size="40" font-weight="800" fill="#16211f">模式 A 配对：三步完成</text>
+<text x="64" y="118" class="zh" font-size="19" fill="#5f716c">六位配对码约 60 秒有效，过期重新生成即可。</text>
+
+<!-- step 1 -->
+<g filter="url(#sh)"><rect x="64" y="158" width="326" height="340" rx="24" fill="#fff" stroke="#dfe8e4"/></g>
+<circle cx="102" cy="198" r="20" fill="#0f3d34"/><text x="102" y="205" text-anchor="middle" font-size="18" font-weight="800" fill="#fff">1</text>
+<text x="134" y="205" class="zh" font-size="21" font-weight="700" fill="#16211f">电脑生成配对码</text>
+<rect x="108" y="248" width="238" height="142" rx="16" fill="#0f3d34"/>
+<rect x="124" y="264" width="206" height="110" rx="7" fill="#123d34"/>
+<text x="142" y="290" class="mono" font-size="14" fill="#8dc7b5">$ wetype-paste code</text>
+<text x="142" y="334" class="mono" font-size="32" font-weight="800" fill="#fff" letter-spacing="4">248 615</text>
+<text x="142" y="360" class="zh" font-size="12" fill="#79ad9e">等待手机输入...</text>
+<rect x="108" y="414" width="238" height="52" rx="26" fill="#dff1ea"/>
+<text x="227" y="446" text-anchor="middle" class="zh" font-size="16" font-weight="700" fill="#0f3d34">电脑出一个 6 位数字</text>
+
+<!-- step 2 -->
+<g filter="url(#sh)"><rect x="437" y="158" width="326" height="340" rx="24" fill="#fff" stroke="#dfe8e4"/></g>
+<circle cx="475" cy="198" r="20" fill="#0f3d34"/><text x="475" y="205" text-anchor="middle" font-size="18" font-weight="800" fill="#fff">2</text>
+<text x="507" y="205" class="zh" font-size="21" font-weight="700" fill="#16211f">手机输入并加入</text>
+<rect x="506" y="238" width="186" height="224" rx="24" fill="#16211f"/>
+<rect x="515" y="247" width="168" height="206" rx="17" fill="#f6fbf8"/>
+<rect x="548" y="268" width="102" height="10" rx="5" fill="#0f3d34"/>
+<text x="599" y="304" text-anchor="middle" class="zh" font-size="13" fill="#5f716c">输入电脑上的数字</text>
+<rect x="535" y="320" width="128" height="38" rx="10" fill="#fff" stroke="#dfe8e4"/>
+<text x="599" y="346" text-anchor="middle" class="mono" font-size="20" font-weight="700" fill="#16211f" letter-spacing="3">248615</text>
+<rect x="535" y="370" width="128" height="38" rx="10" fill="#0f3d34"/>
+<text x="599" y="395" text-anchor="middle" class="zh" font-size="15" font-weight="700" fill="#fff">加入</text>
+<text x="599" y="430" text-anchor="middle" class="zh" font-size="11" fill="#8ba09a">Android 应用或微信输入法</text>
+<text x="599" y="480" text-anchor="middle" class="zh" font-size="14" fill="#5f716c">在手机端提交</text>
+
+<!-- step 3 -->
+<g filter="url(#sh)"><rect x="810" y="158" width="326" height="340" rx="24" fill="#fff" stroke="#dfe8e4"/></g>
+<circle cx="848" cy="198" r="20" fill="#0f3d34"/><text x="848" y="205" text-anchor="middle" font-size="18" font-weight="800" fill="#fff">3</text>
+<text x="880" y="205" class="zh" font-size="21" font-weight="700" fill="#16211f">电脑确认</text>
+<rect x="852" y="248" width="242" height="142" rx="16" fill="#edf5f1" stroke="#d5e5dd"/>
+<text x="872" y="278" class="zh" font-size="14" fill="#5f716c">发现新设备</text>
+<circle cx="884" cy="312" r="16" fill="#f7efe3"/>
+<text x="912" y="318" class="zh" font-size="17" font-weight="700" fill="#16211f">Android 手机</text>
+<rect x="872" y="340" width="84" height="32" rx="10" fill="#0f3d34"/>
+<text x="914" y="361" text-anchor="middle" class="zh" font-size="14" font-weight="700" fill="#fff">确认配对</text>
+<rect x="968" y="340" width="84" height="32" rx="10" fill="#fff" stroke="#dfe8e4"/>
+<text x="1010" y="361" text-anchor="middle" class="zh" font-size="14" fill="#5f716c">取消</text>
+<text x="973" y="478" text-anchor="middle" class="zh" font-size="14" fill="#5f716c">配对成功后自动开始同步</text>
+
+<rect x="64" y="532" width="1072" height="56" rx="18" fill="#fff7ea" stroke="#efdfc5"/>
+<text x="600" y="566" text-anchor="middle" class="zh" font-size="16" fill="#735330">反过来也可以：手机生成 6 位码 → 电脑运行 <tspan class="mono" font-weight="700">wetype-paste pair 123456</tspan> → 在手机确认</text>
+
+</svg>

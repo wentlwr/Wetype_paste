@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 600" width="1200" height="600" role="img">
+<defs>
+  <style>
+    .zh { font-family: "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC", sans-serif; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  </style>
+  <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f6fbf8"/><stop offset="1" stop-color="#edf5f2"/></linearGradient>
+<linearGradient id="card" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#f8fcfa"/></linearGradient>
+<filter id="sh" x="-10%" y="-10%" width="120%" height="130%"><feDropShadow dx="0" dy="6" stdDeviation="10" flood-color="#173b32" flood-opacity="0.10"/></filter>
+</defs>
+<rect width="1200" height="600" rx="34" fill="url(#bg)"/>
+<text x="64" y="88" class="zh" font-size="42" font-weight="800" fill="#16211f">一台电脑 + 一部手机，剪贴板双向同步</text>
+<text x="64" y="128" class="zh" font-size="21" fill="#5f716c">支持 Windows、macOS、Linux 和 Android；微信输入法可装可不装。</text>
+
+<!-- desktop side -->
+<g filter="url(#sh)">
+<rect x="64" y="178" width="356" height="292" rx="26" fill="url(#card)" stroke="#dfe8e4"/>
+<rect x="88" y="204" width="196" height="126" rx="14" fill="#0f3d34"/>
+<rect x="103" y="219" width="166" height="96" rx="6" fill="#175247"/>
+<rect x="118" y="238" width="82" height="8" rx="4" fill="#a8d8c9"/>
+<rect x="118" y="258" width="122" height="6" rx="3" fill="#4b8f7e"/>
+<rect x="118" y="274" width="98" height="6" rx="3" fill="#4b8f7e"/>
+<rect x="142" y="330" width="88" height="10" rx="5" fill="#c9dad3"/>
+<rect x="112" y="340" width="148" height="10" rx="5" fill="#e4ede9"/>
+<text x="304" y="230" class="zh" font-size="17" font-weight="700" fill="#16211f">电脑端</text>
+<text x="304" y="258" class="zh" font-size="14" fill="#5f716c">Windows</text>
+<text x="304" y="280" class="zh" font-size="14" fill="#5f716c">macOS</text>
+<text x="304" y="302" class="zh" font-size="14" fill="#5f716c">Linux</text>
+<rect x="88" y="376" width="308" height="66" rx="16" fill="#dff1ea"/>
+<text x="108" y="404" class="zh" font-size="17" font-weight="700" fill="#0f3d34">wetype-paste 客户端</text>
+<text x="108" y="426" class="zh" font-size="14" fill="#1f5d4f">装好后自动在后台运行</text>
+</g>
+
+<!-- phone side -->
+<g filter="url(#sh)">
+<rect x="780" y="178" width="356" height="292" rx="26" fill="url(#card)" stroke="#dfe8e4"/>
+<rect x="822" y="202" width="98" height="166" rx="19" fill="#16211f"/>
+<rect x="830" y="210" width="82" height="150" rx="13" fill="#eef7f3"/>
+<rect x="846" y="222" width="50" height="7" rx="3.5" fill="#0f3d34"/>
+<rect x="840" y="242" width="62" height="28" rx="7" fill="#dff1ea"/>
+<rect x="840" y="278" width="62" height="24" rx="7" fill="#ffffff" stroke="#dfe8e4"/>
+<rect x="840" y="310" width="62" height="24" rx="7" fill="#1f5d4f"/>
+<rect x="840" y="342" width="62" height="6" rx="3" fill="#cddfd8"/>
+<text x="942" y="230" class="zh" font-size="17" font-weight="700" fill="#16211f">手机端任选</text>
+<text x="942" y="260" class="zh" font-size="14" fill="#5f716c">Android 应用</text>
+<text x="942" y="282" class="zh" font-size="12" fill="#8ba09a">无需微信输入法</text>
+<text x="942" y="314" class="zh" font-size="14" fill="#5f716c">微信输入法</text>
+<text x="942" y="336" class="zh" font-size="12" fill="#8ba09a">沿用官方配对</text>
+<rect x="820" y="378" width="274" height="64" rx="16" fill="#f7efe3"/>
+<text x="842" y="404" class="zh" font-size="15" font-weight="700" fill="#7b3b20">手机浏览器</text>
+<text x="842" y="426" class="zh" font-size="13" fill="#9a5b3c">不装 App，扫码也能用</text>
+</g>
+
+<!-- arrows mode A -->
+<path d="M432 288 C 520 288, 520 250, 610 250" fill="none" stroke="#1f5d4f" stroke-width="4" stroke-linecap="round"/>
+<path d="M610 250 l -13 -7 v 14 z" fill="#1f5d4f"/>
+<path d="M768 288 C 690 288, 690 250, 610 250" fill="none" stroke="#1f5d4f" stroke-width="4" stroke-linecap="round"/>
+<path d="M610 250 l 13 -7 v 14 z" fill="#1f5d4f"/>
+<circle cx="600" cy="250" r="38" fill="#1f5d4f"/>
+<text x="600" y="245" text-anchor="middle" class="zh" font-size="16" font-weight="700" fill="#ffffff">模式 A</text>
+<text x="600" y="265" text-anchor="middle" class="zh" font-size="12" fill="#d7efe6">六位码配对</text>
+
+<!-- arrow mode B -->
+<path d="M420 422 C 580 510, 750 495, 816 415" fill="none" stroke="#315d8a" stroke-width="3.5" stroke-dasharray="10 8" stroke-linecap="round"/>
+<path d="M816 415 l -15 3 l 8 10 z" fill="#315d8a"/>
+<rect x="474" y="500" width="252" height="54" rx="27" fill="#ffffff" stroke="#c8d9ea"/>
+<text x="600" y="523" text-anchor="middle" class="zh" font-size="14" font-weight="700" fill="#315d8a">模式 B：手机浏览器打开网页</text>
+<text x="600" y="542" text-anchor="middle" class="zh" font-size="12" fill="#54769b">需要连同一个 Wi-Fi</text>
+
+</svg>

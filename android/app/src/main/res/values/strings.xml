@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">WeType Paste</string>
+    <string name="app_wordmark" translatable="false">WETYPE PASTE</string>
+    <string name="pairing_confirm_hint">%1$s 请求加入设备组。请核对电脑端名称，再点“确认配对”。</string>
+    <string name="xposed_description">让未安装微信输入法的 Android 设备加入微信输入法设备组，通过 LSPosed 系统剪贴板钩子与电脑端（微信输入法或 wetype-paste 客户端）同步文本。</string>
+</resources>

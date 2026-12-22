@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="app_background_start">#131B16</color>
+    <color name="app_background_end">#0C110E</color>
+    <color name="surface_card">#18201B</color>
+    <color name="surface_soft">#222B25</color>
+    <color name="input_fill">#222B25</color>
+    <color name="text_primary">#F4EEE3</color>
+    <color name="text_secondary">#B8BEB2</color>
+    <color name="text_tertiary">#979F94</color>
+    <color name="border_subtle">#2D3932</color>
+    <color name="accent">#E9A98D</color>
+    <color name="accent_decoration">#E59B7F</color>
+    <color name="accent_soft">#2E221D</color>
+    <color name="action_fill">#EADFC9</color>
+    <color name="on_action">#20342B</color>
+    <color name="code_surface">#24211D</color>
+    <color name="run_button_fill">#222B25</color>
+    <color name="run_button_border">#39473E</color>
+    <color name="status_active">#8FC7A8</color>
+    <color name="status_idle">#8F8675</color>
+    <color name="success_surface">#1D3127</color>
+    <color name="success_text">#9BC6AC</color>
+    <color name="danger">#F1A390</color>
+    <color name="danger_surface">#3B211B</color>
+    <color name="ripple_primary">#3334EDE0</color>
+    <color name="ripple_soft">#26F4EEE3</color>
+    <color name="ripple_accent">#33E9A98D</color>
+    <color name="ripple_danger">#33F1A390</color>
+</resources>

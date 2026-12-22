@@ -1,0 +1,9 @@
+[workspace]
+resolver = "2"
+members = ["core"]
+exclude = ["../vendor/wx-ime-sdk"]
+
+[profile.release]
+opt-level = 3
+strip = "debuginfo"
+lto = "thin"

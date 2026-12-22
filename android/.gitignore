@@ -1,0 +1,10 @@
+.gradle/
+build/
+app/build/
+target/
+core/target/
+local.properties
+*.iml
+.idea/
+.DS_Store
+app/src/main/jniLibs/*/libwetype_core.so

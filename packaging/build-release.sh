@@ -200,7 +200,7 @@ case "$os" in
         ;;
 esac
 
-for f in README.md LICENSE THIRD_PARTY.md; do
+for f in README.md LICENSE; do
     if [ -f "$repo_root/$f" ]; then
         cp "$repo_root/$f" "$stage/"
     else
@@ -210,6 +210,10 @@ for f in README.md LICENSE THIRD_PARTY.md; do
         warn "缺少 $f，发布包中不含该文件"
     fi
 done
+if [ -d "$repo_root/assets" ]; then
+    mkdir -p "$stage/assets"
+    cp "$repo_root/assets/"*.svg "$stage/assets/" 2>/dev/null || true
+fi
 if [ -f "$repo_root/vendor/wx-ime-sdk/LICENSE" ]; then
     mkdir -p "$stage/vendor/wx-ime-sdk"
     cp "$repo_root/vendor/wx-ime-sdk/LICENSE" "$stage/vendor/wx-ime-sdk/"
