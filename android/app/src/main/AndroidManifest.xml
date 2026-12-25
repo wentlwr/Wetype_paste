@@ -30,25 +30,40 @@
 
         <service
             android:name=".SyncService"
+            android:directBootAware="true"
             android:exported="false"
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Cross-device text clipboard sync with the user's paired WeType desktop device" />
+                android:value="Cross-device text and image clipboard sync with the user's paired WeType desktop device" />
         </service>
 
         <receiver
             android:name=".BootReceiver"
+            android:directBootAware="true"
             android:enabled="true"
-            android:exported="true">
+            android:exported="false">
             <intent-filter>
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
 
         <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="com.wetype.link.images"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/clipboard_paths" />
+        </provider>
+
+        <provider
             android:name=".BridgeProvider"
             android:authorities="com.wetype.link.bridge"
+            android:enabled="false"
             android:exported="true"
             android:grantUriPermissions="false" />
     </application>

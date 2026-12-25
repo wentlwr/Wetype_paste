@@ -13,6 +13,7 @@ mod clipboard;
 mod file;
 
 pub use client::{Client, ClientOptions};
+pub use clipboard::cos::MAX_IMAGE_BYTES;
 pub use clipboard::{
     ClipboardContent, ClipboardInfo, DownloadedImage, Event, ReceivedClipboard, ReceivedId,
     SendReceipt,

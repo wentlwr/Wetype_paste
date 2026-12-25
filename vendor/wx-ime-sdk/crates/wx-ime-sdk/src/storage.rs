@@ -26,10 +26,14 @@ pub(crate) fn private_dir(path: &Path) -> Result<()> {
         builder.mode(0o700);
     }
     builder.create(path)?;
+    // Never chmod an existing, caller-supplied parent directory. Sensitive
+    // files are private at creation, including on an existing volume.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+        if fs::metadata(path)?.permissions().mode() & 0o022 != 0 {
+            return Err(Error::Invalid("state directory writable by other users"));
+        }
     }
     Ok(())
 }
@@ -77,18 +81,6 @@ pub(crate) struct State {
 impl Drop for State {
     fn drop(&mut self) {
         self.private_pem.zeroize();
-    }
-}
-impl State {
-    /// Highest clipboard revision already durably handled here, counting an
-    /// unacknowledged receipt: it is replayed from disk after a restart, so the
-    /// server does not need to send it again.
-    pub fn known_clipboard_version(&self) -> u64 {
-        let consumed = self.consumed.values().copied().max().unwrap_or(0);
-        match &self.pending {
-            Some(pending) => consumed.max(pending.id.version()),
-            None => consumed,
-        }
     }
 }
 pub(crate) struct Store {
@@ -173,6 +165,22 @@ impl Store {
         store.save()?;
         Ok(store)
     }
+    /// Apply a consumed revision and roll it back if persistence fails.
+    pub fn advance_cursor(&mut self, group: u64, version: u64) -> Result<()> {
+        let previous = self.state.consumed.insert(group, version);
+        if let Err(error) = self.save() {
+            match previous {
+                Some(v) => {
+                    self.state.consumed.insert(group, v);
+                }
+                None => {
+                    self.state.consumed.remove(&group);
+                }
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
     pub fn save(&self) -> Result<()> {
         let bytes = Zeroizing::new(serde_json::to_vec_pretty(&self.state)?);
         if bytes.len() > MAX_STATE_BYTES {
@@ -230,8 +238,15 @@ impl Store {
     /// Reclaim only SDK-named cache objects; never touch a pending receipt.
     pub fn clean_cache(&self) -> Result<()> {
         let cache = self.directory.join("cache");
-        if !cache.exists() {
-            return Ok(());
+        match cache.symlink_metadata() {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => {
+                return Err(Error::Invalid(
+                    "expected a cache directory, not a link or file",
+                ));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.into()),
         }
         let retained = self.state.pending.as_ref().and_then(|p| {
             if let crate::ClipboardContent::Image(i) = &p.content {
@@ -261,5 +276,37 @@ impl Store {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    #[test]
+    fn custom_state_keeps_its_permissions_and_never_cleans_through_cache_links() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("state");
+        fs::create_dir(&directory).unwrap();
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o755)).unwrap();
+        let store = Store::open(directory.clone(), "local".into()).unwrap();
+        assert_eq!(
+            fs::metadata(&directory).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+        assert_eq!(
+            fs::metadata(directory.join("identity.json"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        let outside = root.path().join(format!("1-2-{}.image", "a".repeat(64)));
+        fs::write(&outside, b"keep").unwrap();
+        symlink(root.path(), directory.join("cache")).unwrap();
+        assert!(store.clean_cache().is_err());
+        assert_eq!(fs::read(&outside).unwrap(), b"keep");
     }
 }

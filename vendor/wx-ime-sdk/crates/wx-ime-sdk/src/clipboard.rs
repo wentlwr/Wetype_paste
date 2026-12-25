@@ -3,6 +3,8 @@
 pub(crate) mod cos;
 mod receive;
 mod send;
+#[cfg(test)]
+pub(crate) mod tests;
 mod types;
 
 pub(crate) use receive::ReceiveState;

@@ -82,10 +82,26 @@ jobs:
       - name: Validate shell scripts
         if: runner.os == 'Linux'
         run: |
-          bash -n packaging/install.sh
-          bash -n packaging/uninstall.sh
-          bash -n packaging/build-release.sh
-          bash -n android/scripts/build-rust-android.sh
+          for script in packaging/*.sh android/scripts/*.sh; do bash -n "$script"; done
+          bash packaging/test-install.sh
+          node --test src/bridge/app.test.js
+          python3 - <<'PY'
+          import pathlib, re, tomllib
+          features = tomllib.loads(pathlib.Path('Cargo.toml').read_text())['features']
+          documented = re.findall(r'--features ([\w-]+)', pathlib.Path('README.md').read_text())
+          assert documented and all(feature in features for feature in documented), documented
+          PY
+
+      - name: Test Windows installation and cleanup
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./packaging/test-install.ps1
+
+      - name: Run SDK regression tests
+        if: runner.os == 'Linux'
+        run: |
+          cp Cargo.lock vendor/wx-ime-sdk/Cargo.lock
+          cargo test --manifest-path vendor/wx-ime-sdk/Cargo.toml --target-dir target --workspace
 
       - name: Run tests
         run: cargo test --locked --all-targets ${{ matrix.features }}
@@ -145,6 +161,9 @@ jobs:
       - name: Test Android Rust core
         run: cargo test --manifest-path android/Cargo.toml --locked
 
+      - name: Test Android sync logic
+        run: bash android/scripts/test-sync.sh
+
       - name: Build Rust core
         run: |
           set -euo pipefail
@@ -159,7 +178,10 @@ jobs:
           SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
           cd android
           echo "sdk.dir=$SDK_ROOT" > local.properties
-          ./gradlew --no-daemon :app:assembleDebug :app:assembleRelease
+          ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease :app:lintDebug
+
+      - name: Test release signing with temporary keys
+        run: bash android/scripts/test-sign-release.sh
 
       - name: Upload APK artifacts
         uses: actions/upload-artifact@v4

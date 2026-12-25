@@ -152,6 +152,16 @@ fn verified_peer(
     })
 }
 impl PairingSession {
+    /// Opaque transaction identifier for binding a UI confirmation to its prompt.
+    pub fn pending_request_id(&self) -> Option<&str> {
+        match &self.role {
+            Role::Issuer {
+                pending: Some(request),
+                ..
+            } if self.ready.is_none() && !self.cancelled => Some(&request.id),
+            _ => None,
+        }
+    }
     pub fn code(&self) -> Option<&PairingCode> {
         match &self.role {
             Role::Issuer { code, .. } => Some(code),

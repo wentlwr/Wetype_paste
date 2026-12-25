@@ -264,11 +264,30 @@ jobs:
           echo "sdk.dir=$SDK_ROOT" > local.properties
           ./gradlew --no-daemon :app:assembleRelease
 
+      - name: Sign APKs and verify pinned release certificate
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_SIGNING_SHA256: ${{ vars.ANDROID_SIGNING_SHA256 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          : "${ANDROID_KEYSTORE_BASE64:?Missing distribution keystore}"
+          export ANDROID_KEYSTORE_PATH
+          ANDROID_KEYSTORE_PATH=$(mktemp "$RUNNER_TEMP/wetype.XXXXXXXX")
+          trap 'rm -f -- "$ANDROID_KEYSTORE_PATH"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$ANDROID_KEYSTORE_PATH"
+          unset ANDROID_KEYSTORE_BASE64
+          bash android/scripts/sign-release.sh
+
       - name: Package release APKs
         run: |
           set -euo pipefail
           mkdir -p dist
-          out_dir="android/app/build/outputs/apk/release"
+          out_dir="android/app/build/outputs/apk/signed"
           arm64_apk="dist/wetype-paste-${VERSION}-android-arm64-v8a.apk"
           universal_apk="dist/wetype-paste-${VERSION}-android-universal.apk"
           cp "$out_dir/app-arm64-v8a-release.apk" "$arm64_apk"

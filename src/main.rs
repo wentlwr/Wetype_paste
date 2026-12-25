@@ -5,16 +5,14 @@ use std::time::Duration;
 use wetype_paste::ipc;
 use wetype_paste::platform;
 use wetype_paste::sync::{self, SyncOptions};
-use wx_ime_sdk::{
-    Client, ClientOptions, Error as SdkError, PairingCode, PairingUpdate,
-};
+use wx_ime_sdk::{Client, ClientOptions, Error as SdkError, PairingCode, PairingUpdate};
 
 const DEFAULT_INTERVAL_MS: u64 = 400;
 const DEFAULT_POLL_SECS: u64 = 1;
 const CONTROL_CONNECT_TIMEOUT: Duration = Duration::from_millis(300);
 
 const HELP: &str = "\
-wetype-paste - 在电脑与手机之间同步剪贴板文本
+wetype-paste - 在设备组内同步剪贴板文字和图片，或通过网页桥接收发文字
 
 用法:
   wetype-paste [全局选项] <命令> [选项]
@@ -42,13 +40,15 @@ run 选项:
   --interval MS                本地剪贴板轮询间隔（毫秒，默认 400）
   --poll-interval S            远端轮询兜底间隔（秒，默认 1）
   --send-current               启动时把当前剪贴板内容发送一次
+  --lan-only                   仅局域网，不连接设备组服务
   --no-bridge                  不自动启动手机桥接，也不允许 phone 开启
   --log-file PATH              把日志写入文件（Windows/macOS 服务用）
   --quiet                      不输出到终端（仅配合 --log-file / 服务使用）
 
 phone 选项:
   --json                       输出 JSON（供脚本/自测）
-  --no-tls                     使用明文 HTTP（默认自签 HTTPS）
+  --no-tls                     仅本次进程使用明文 HTTP（默认 HTTPS）
+  --stop                       停止网页桥接并禁用下次自动启动
   --host ADDR                  指定监听地址（默认 0.0.0.0）
   --port N                     指定监听端口（默认 17321，0 表示随机）
   --rotate-token               重新生成一次性加入令牌（旧的加入链接作废）
@@ -68,10 +68,17 @@ struct Args {
 
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
-    Code { yes: bool },
-    Pair { code: String },
+    Code {
+        yes: bool,
+    },
+    Pair {
+        code: String,
+    },
     Devices,
-    Unbind { peer: u64, yes: bool },
+    Unbind {
+        peer: u64,
+        yes: bool,
+    },
     Status,
     SyncNow,
     Run {
@@ -79,18 +86,22 @@ enum Command {
         poll_interval: Duration,
         send_current: bool,
         bridge: bool,
+        lan_only: bool,
         log_file: Option<PathBuf>,
         quiet: bool,
     },
     Phone {
         json: bool,
         no_tls: bool,
+        stop: bool,
         host: Option<String>,
         port: Option<u16>,
         rotate: bool,
     },
     Phones,
-    PhonesRevoke { id: String },
+    PhonesRevoke {
+        id: String,
+    },
     Stop,
     Restart,
     Logs,
@@ -119,7 +130,7 @@ async fn dispatch(args: Args) -> Result<()> {
     match args.command {
         Command::Help => {
             println!("{HELP}");
-            return Ok(());
+            Ok(())
         }
         Command::Version => {
             println!(
@@ -127,13 +138,14 @@ async fn dispatch(args: Args) -> Result<()> {
                 env!("CARGO_PKG_VERSION"),
                 platform::os_label()
             );
-            return Ok(());
+            Ok(())
         }
         Command::Run {
             interval,
             poll_interval,
             send_current,
             bridge,
+            lan_only,
             log_file,
             quiet,
         } => {
@@ -144,67 +156,70 @@ async fn dispatch(args: Args) -> Result<()> {
             }
             let daemon = wetype_paste::daemon::DaemonOptions {
                 state: args.state,
+                name: args.name,
                 sync: SyncOptions {
                     local_interval: interval,
                     poll_interval,
                     send_current,
                     bridge,
+                    lan_only,
                 },
             };
-            return wetype_paste::daemon::run(daemon).await;
+            wetype_paste::daemon::run(daemon).await
         }
         Command::Code { yes } => {
-            let name = resolve_name(&args.state, args.name)?;
-            return code_command(&args.state, &name, yes).await;
+            let name = sync::resolve_name(&args.state, args.name)?;
+            code_command(&args.state, &name, yes).await
         }
         Command::Pair { code } => {
-            let code = PairingCode::parse(code)
-                .map_err(|_| anyhow!("配对码必须是六位数字"))?;
-            let name = resolve_name(&args.state, args.name)?;
-            return pair_command(&args.state, &name, code).await;
+            let code = PairingCode::parse(code).map_err(|_| anyhow!("配对码必须是六位数字"))?;
+            let name = sync::resolve_name(&args.state, args.name)?;
+            pair_command(&args.state, &name, code).await
         }
         Command::Devices => {
             if let Some(reply) = control_request(&args.state, "devices").await? {
                 print_devices(&reply);
                 return Ok(());
             }
-            let name = resolve_name(&args.state, args.name)?;
+            let name = sync::resolve_name(&args.state, args.name)?;
             let client = open_client(&args.state, &name).await?;
             let reply = devices_json(&client).await?;
             print_devices(&reply);
-            return Ok(());
+            Ok(())
         }
-        Command::Unbind { peer, yes } => {
-            return unbind_command(&args.state, args.name, peer, yes).await;
-        }
+        Command::Unbind { peer, yes } => unbind_command(&args.state, args.name, peer, yes).await,
         Command::Status => {
             if let Some(reply) = control_request(&args.state, "status").await? {
                 print_status(&reply);
                 return Ok(());
             }
-            let name = resolve_name(&args.state, args.name)?;
-            let client = open_client(&args.state, &name).await?;
-            let reply = local_status_json(&client).await?;
-            print_status(&reply);
-            return Ok(());
-        }
-        Command::SyncNow => {
-            match control_request(&args.state, "sync").await? {
-                Some(_) => {
-                    println!("已通知服务立即同步。");
-                    return Ok(());
-                }
-                None => bail!("后台服务未运行。先启动服务：{}", platform::service_hint()),
+            println!("后台服务: 未运行或控制通道不可用");
+            if let Some(name) = sync::stored_device_name(&args.state)? {
+                println!("本机: {name}（本地记录，未查询设备组）");
+            } else {
+                println!("本机身份: 尚未创建");
             }
+            Ok(())
         }
+        Command::SyncNow => match control_request(&args.state, "sync").await? {
+            Some(_) => {
+                println!("已通知服务立即同步。");
+                Ok(())
+            }
+            None => bail!("后台服务未运行。先启动服务：{}", platform::service_hint()),
+        },
         Command::Phone {
             json,
             no_tls,
+            stop,
             host,
             port,
             rotate,
         } => {
             let mut options = serde_json::Map::new();
+            if stop {
+                options.insert("stop".into(), true.into());
+            }
             if no_tls {
                 options.insert("no_tls".into(), true.into());
             }
@@ -224,8 +239,12 @@ async fn dispatch(args: Args) -> Result<()> {
             };
             match control_request(&args.state, &command).await? {
                 Some(reply) => {
-                    print_phone_snapshot(&reply, json);
-                    return Ok(());
+                    if stop && !json {
+                        println!("手机桥接已停止，并已关闭自动启动。");
+                    } else {
+                        print_phone_snapshot(&reply, json);
+                    }
+                    Ok(())
                 }
                 None => bail!(
                     "后台服务未运行。先启动服务：{}，再运行 `wetype-paste phone`。",
@@ -233,41 +252,41 @@ async fn dispatch(args: Args) -> Result<()> {
                 ),
             }
         }
-        Command::Phones => {
-            match control_request(&args.state, "phones").await? {
-                Some(reply) => {
-                    print_phones(&reply);
-                    return Ok(());
-                }
-                None => bail!("后台服务未运行。先启动服务：{}", platform::service_hint()),
+        Command::Phones => match control_request(&args.state, "phones").await? {
+            Some(reply) => {
+                print_phones(&reply);
+                Ok(())
             }
-        }
+            None => bail!("后台服务未运行。先启动服务：{}", platform::service_hint()),
+        },
         Command::PhonesRevoke { id } => {
             match control_request(&args.state, &format!("phones revoke {id}")).await? {
                 Some(_) => {
                     println!("已吊销手机 {id}。");
-                    return Ok(());
+                    Ok(())
                 }
                 None => bail!("后台服务未运行。先启动服务：{}", platform::service_hint()),
             }
         }
-        Command::Stop => {
-            match control_request(&args.state, "shutdown").await? {
-                Some(_) => {
-                    println!("已通知后台服务退出。");
-                    return Ok(());
-                }
-                None => bail!("后台服务未运行。"),
+        Command::Stop => match control_request(&args.state, "shutdown").await? {
+            Some(_) => {
+                println!("已通知后台服务退出。");
+                Ok(())
             }
-        }
+            None => bail!("后台服务未运行。"),
+        },
         Command::Restart => {
-            let _ = control_request(&args.state, "shutdown").await;
-            tokio::time::sleep(Duration::from_millis(600)).await;
+            ensure_registered_state(&args.state)?;
+            #[cfg(windows)]
+            if control_request(&args.state, "shutdown").await?.is_some() {
+                wait_for_service(&args.state, false).await?;
+            }
             platform::restart_daemon().with_context(|| {
                 format!("重启后台服务失败。请运行：{}", platform::service_hint())
             })?;
+            wait_for_service(&args.state, true).await?;
             println!("已重启后台服务。");
-            return Ok(());
+            Ok(())
         }
         Command::Logs => {
             let path = platform::daemon_log_path(&args.state);
@@ -275,18 +294,30 @@ async fn dispatch(args: Args) -> Result<()> {
             if cfg!(target_os = "linux") {
                 println!("Linux 服务日志也可用：journalctl --user -u wetype-paste -f");
             }
-            return Ok(());
+            Ok(())
         }
     }
 }
 
-fn resolve_name(state: &Path, flag: Option<String>) -> Result<String> {
-    if let Some(name) = flag {
-        if !name.trim().is_empty() {
-            return Ok(name);
-        }
+fn ensure_registered_state(state: &Path) -> Result<()> {
+    if state != platform::registered_state_dir() {
+        bail!("restart 仅支持默认注册服务，未停止任何实例。自定义目录请用相同的 --state 参数执行 stop 和 run");
     }
-    Ok(sync::stored_device_name(state)?.unwrap_or_else(platform::default_device_name))
+    Ok(())
+}
+
+async fn wait_for_service(state: &Path, running: bool) -> Result<()> {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let ready = matches!(control_request(state, "ping").await, Ok(Some(_)));
+            if ready == running {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .context("等待后台服务切换状态超时，请检查日志")
 }
 
 async fn open_client(state: &Path, name: &str) -> Result<Client> {
@@ -309,7 +340,7 @@ async fn control_request(state: &Path, command: &str) -> Result<Option<serde_jso
         Err(_) => return Ok(None),
     };
     ipc::write_all(&mut stream, format!("{command}\n").as_bytes()).await?;
-    let line = ipc::read_line(&mut stream).await?;
+    let line = ipc::read_reply(&mut stream).await?;
     let line = line.trim();
     if line == "ok" {
         return Ok(Some(serde_json::json!({ "ok": true })));
@@ -320,8 +351,8 @@ async fn control_request(state: &Path, command: &str) -> Result<Option<serde_jso
     if line.is_empty() {
         bail!("服务返回了空回复");
     }
-    let value: serde_json::Value = serde_json::from_str(line)
-        .with_context(|| format!("无法解析服务回复: {line}"))?;
+    let value: serde_json::Value =
+        serde_json::from_str(line).with_context(|| format!("无法解析服务回复: {line}"))?;
     Ok(Some(value))
 }
 
@@ -374,11 +405,7 @@ async fn code_command(state: &Path, name: &str, yes: bool) -> Result<()> {
                 }
             }
             PairingUpdate::Paired { peer, .. } => {
-                println!(
-                    "配对成功：{}（Uin {}）",
-                    peer.name,
-                    peer.uin.unwrap_or(0)
-                );
+                println!("配对成功：{}（Uin {}）", peer.name, peer.uin.unwrap_or(0));
                 println!("{}", platform::install_hint());
                 return Ok(());
             }
@@ -400,7 +427,7 @@ async fn code_via_control(stream: &mut ipc::BoxStream, yes: bool) -> Result<()> 
     )
     .await?;
     loop {
-        let line = ipc::read_line(stream).await?;
+        let line = ipc::read_reply(stream).await?;
         let event: serde_json::Value = serde_json::from_str(line.trim())
             .with_context(|| format!("无法解析服务回复: {}", line.trim()))?;
         match event["event"].as_str().unwrap_or("") {
@@ -432,10 +459,7 @@ async fn code_via_control(stream: &mut ipc::BoxStream, yes: bool) -> Result<()> 
             "expired" => bail!("配对码已过期，请重新运行 `wetype-paste code`。"),
             "cancelled" => bail!("配对已取消。"),
             "code_unavailable" => bail!("配对码已失效，请重新运行 `wetype-paste code`。"),
-            "error" => bail!(
-                "{}",
-                event["message"].as_str().unwrap_or("生成配对码失败")
-            ),
+            "error" => bail!("{}", event["message"].as_str().unwrap_or("生成配对码失败")),
             other => bail!("未知的配对事件: {other}"),
         }
     }
@@ -459,12 +483,10 @@ async fn pair_command(state: &Path, name: &str, code: PairingCode) -> Result<()>
     let client = open_client(state, name).await?;
     let mut session = client.join(code).await.context("提交配对码失败")?;
     let (_, peer) = session.wait().await.context("配对失败")?;
-    println!(
-        "配对成功：{}（Uin {}）",
-        peer.name,
-        peer.uin.unwrap_or(0)
-    );
-    if platform::restart_daemon().is_err() {
+    println!("配对成功：{}（Uin {}）", peer.name, peer.uin.unwrap_or(0));
+    drop(session);
+    client.shutdown().await?;
+    if ensure_registered_state(state).is_err() || platform::restart_daemon().is_err() {
         println!("{}", platform::install_hint());
     }
     Ok(())
@@ -476,12 +498,7 @@ fn print_pair_result(reply: &serde_json::Value) {
     println!("配对成功：{name}（Uin {uin}）");
 }
 
-async fn unbind_command(
-    state: &Path,
-    name: Option<String>,
-    peer: u64,
-    yes: bool,
-) -> Result<()> {
+async fn unbind_command(state: &Path, name: Option<String>, peer: u64, yes: bool) -> Result<()> {
     let endpoint = sync::control_socket_path(state);
     let control_available = ipc::connect(&endpoint, CONTROL_CONNECT_TIMEOUT)
         .await
@@ -495,17 +512,23 @@ async fn unbind_command(
             println!("已取消。");
             return Ok(());
         }
-        if let Some(_) = control_request(state, &format!("unbind {peer}")).await? {
+        if control_request(state, &format!("unbind {peer}"))
+            .await?
+            .is_some()
+        {
             println!("已解绑 Uin {peer}。");
             return Ok(());
         }
     }
-    let name = resolve_name(state, name)?;
+    let name = sync::resolve_name(state, name)?;
     let client = open_client(state, &name).await?;
     let local = client.local_device().await.context("查询本机失败")?;
     let devices = client.devices().await.context("查询设备列表失败")?;
     let Some(target) = devices.iter().find(|device| device.uin == peer) else {
-        bail!("设备列表里没有 Uin {peer}（本机 Uin {}）。运行 wetype-paste devices 查看。", local.uin);
+        bail!(
+            "设备列表里没有 Uin {peer}（本机 Uin {}）。运行 wetype-paste devices 查看。",
+            local.uin
+        );
     };
     if !yes
         && !confirm(&format!(
@@ -522,7 +545,8 @@ async fn unbind_command(
         bail!("服务端仍返回 Uin {peer}，解绑未生效。");
     }
     println!("已解绑 {}（Uin {peer}）。", target.name);
-    if platform::restart_daemon().is_err() {
+    client.shutdown().await?;
+    if ensure_registered_state(state).is_err() || platform::restart_daemon().is_err() {
         println!("{}", platform::install_hint());
     }
     Ok(())
@@ -549,44 +573,18 @@ async fn devices_json(client: &Client) -> Result<serde_json::Value> {
     }))
 }
 
-async fn local_status_json(client: &Client) -> Result<serde_json::Value> {
-    let local = client.local_device().await.context("查询本机失败")?;
-    let devices = client.devices().await.context("查询设备列表失败")?;
-    let paired = devices.iter().any(|device| device.uin != local.uin);
-    if !paired {
-        return Ok(serde_json::json!({
-            "local": { "uin": local.uin, "name": local.name },
-            "paired": false,
-        }));
-    }
-    let clipboard = match client.inspect_clipboard().await {
-        Ok(info) => Some(serde_json::json!({
-            "has_message": info.has_message,
-            "version": info.version,
-            "kind": info.kind,
-            "from_uin": info.from_uin,
-            "already_consumed": info.already_consumed,
-            "expired": info.expired,
-        })),
-        Err(SdkError::NotPaired) => None,
-        Err(error) => bail!("查询剪贴板状态失败: {error}"),
-    };
-    let paired = clipboard.is_some();
-    let mut payload = serde_json::json!({
-        "local": { "uin": local.uin, "name": local.name },
-        "paired": paired,
-    });
-    if let Some(clipboard) = clipboard {
-        payload["clipboard"] = clipboard;
-    }
-    Ok(payload)
-}
-
 fn print_status(status: &serde_json::Value) {
+    println!("后台服务: 运行中");
     let name = status["local"]["name"].as_str().unwrap_or("未知");
     let uin = status["local"]["uin"].as_u64().unwrap_or(0);
     println!("本机: {name}（Uin {uin}）");
-    if status["paired"].as_bool().unwrap_or(false) {
+    if status["lan_only"].as_bool().unwrap_or(false) {
+        println!("设备组: 已关闭（纯局域网模式）");
+    } else if !status["online"].as_bool().unwrap_or(true)
+        || !status["checked"].as_bool().unwrap_or(true)
+    {
+        println!("设备组: 连接中或暂时离线，配对状态待确认");
+    } else if status["paired"].as_bool().unwrap_or(false) {
         println!("配对: 已配对（微信输入法剪贴板云端同步）");
         if let Some(clipboard) = status.get("clipboard") {
             if !clipboard.is_null() {
@@ -659,7 +657,8 @@ fn print_phone_snapshot(snapshot: &serde_json::Value, json: bool) {
         if tls { "自签 HTTPS" } else { "明文 HTTP" }
     );
     println!("在手机浏览器打开: {url}");
-    println!("首次加入（一次性链接，5 分钟内有效）: {join}");
+    let ttl = snapshot["token_expires_in"].as_u64().unwrap_or_default();
+    println!("首次加入（一次性链接，剩余 {ttl} 秒）: {join}");
     if !qr.is_empty() {
         println!("\n{qr}\n");
     }
@@ -670,7 +669,10 @@ fn print_phone_snapshot(snapshot: &serde_json::Value, json: bool) {
     if phones.is_empty() {
         println!("尚未有手机加入；加入后运行 `wetype-paste phones` 查看。");
     } else {
-        println!("已加入的手机: {} 台（`wetype-paste phones` 查看）", phones.len());
+        println!(
+            "已加入的手机: {} 台（`wetype-paste phones` 查看）",
+            phones.len()
+        );
     }
 }
 
@@ -713,6 +715,8 @@ where
     let mut poll_secs: Option<u64> = None;
     let mut send_current = false;
     let mut no_bridge = false;
+    let mut lan_only = false;
+    let mut stop = false;
     let mut log_file: Option<PathBuf> = None;
     let mut quiet = false;
     let mut json = false;
@@ -725,9 +729,7 @@ where
         match token.as_str() {
             "--state" | "--name" | "--peer" | "--interval" | "--poll-interval" | "--log-file"
             | "--host" | "--port" => {
-                let value = it
-                    .next()
-                    .ok_or_else(|| anyhow!("选项 {token} 缺少参数"))?;
+                let value = it.next().ok_or_else(|| anyhow!("选项 {token} 缺少参数"))?;
                 match token.as_str() {
                     "--state" => state = Some(PathBuf::from(value)),
                     "--name" => name = Some(value),
@@ -759,11 +761,10 @@ where
                     "--log-file" => log_file = Some(PathBuf::from(value)),
                     "--host" => host = Some(value),
                     "--port" => {
-                        port = Some(
-                            value
-                                .parse::<u16>()
-                                .with_context(|| format!("--port 需要是 0-65535 的数字: {value}"))?,
-                        )
+                        port =
+                            Some(value.parse::<u16>().with_context(|| {
+                                format!("--port 需要是 0-65535 的数字: {value}")
+                            })?)
                     }
                     _ => unreachable!(),
                 }
@@ -771,6 +772,8 @@ where
             "--yes" | "-y" => yes = true,
             "--send-current" => send_current = true,
             "--no-bridge" => no_bridge = true,
+            "--lan-only" => lan_only = true,
+            "--stop" => stop = true,
             "--quiet" | "-q" => quiet = true,
             "--json" => json = true,
             "--no-tls" => no_tls = true,
@@ -793,6 +796,12 @@ where
         .split_first()
         .ok_or_else(|| anyhow!("缺少命令。运行 `wetype-paste --help` 查看用法。"))?;
     let rest: Vec<String> = rest.to_vec();
+    if lan_only && (command_word != "run" || no_bridge || send_current) {
+        bail!("--lan-only 仅用于 run，不能与 --send-current 或 --no-bridge 同时使用");
+    }
+    if stop && (command_word != "phone" || rotate || no_tls || host.is_some() || port.is_some()) {
+        bail!("用法: wetype-paste phone --stop [--json]");
+    }
     let command = match command_word.as_str() {
         "help" => Command::Help,
         "version" => Command::Version,
@@ -844,6 +853,7 @@ where
                 poll_interval: Duration::from_secs(poll_secs.unwrap_or(DEFAULT_POLL_SECS)),
                 send_current,
                 bridge: !no_bridge,
+                lan_only,
                 log_file,
                 quiet,
             }
@@ -855,6 +865,7 @@ where
             Command::Phone {
                 json,
                 no_tls,
+                stop,
                 host,
                 port,
                 rotate,
@@ -955,6 +966,19 @@ mod tests {
     fn zero_intervals_are_rejected() {
         assert!(parse_strs(&["run", "--interval", "0"]).is_err());
         assert!(parse_strs(&["run", "--poll-interval", "0"]).is_err());
+    }
+
+    #[test]
+    fn privacy_options_are_not_silently_dropped() {
+        assert!(matches!(
+            parse_strs(&["run", "--lan-only"]).unwrap().command,
+            Command::Run { lan_only: true, .. }
+        ));
+        assert!(parse_strs(&["run", "--lan-only", "--send-current"]).is_err());
+        assert!(parse_strs(&["phone", "--stop", "--no-tls"]).is_err());
+        assert!(
+            ensure_registered_state(&tempfile::tempdir().unwrap().path().join("custom")).is_err()
+        );
     }
 
     #[test]

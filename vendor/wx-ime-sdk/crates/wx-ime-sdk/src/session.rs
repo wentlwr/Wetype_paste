@@ -32,17 +32,29 @@ pub(crate) struct Session {
     pub offset: i64,
     task: u32,
     capture: Option<Capture>,
+    #[cfg(test)]
+    pub(crate) test_server: Option<crate::clipboard::tests::TestServer>,
+}
+// Only replay read-only operations. A broken connection after a write can
+// mean the request was committed and just the response was lost.
+fn retryable(endpoint: Endpoint) -> bool {
+    matches!(
+        endpoint,
+        Endpoint::Timestamp
+            | Endpoint::Api(transport::GROUP | transport::POLL_CODE | transport::FETCH_BIND)
+    )
 }
 impl Session {
-    pub async fn open(store: Store, capture: Option<PathBuf>) -> Result<Self> {
+    pub fn new(store: Store, capture: Option<PathBuf>) -> Result<Self> {
         let identity = IdentityKey::from_pem(store.state.private_pem.as_bytes())?;
         let http = reqwest::Client::builder()
             .no_proxy()
+            .retry(reqwest::retry::never())
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(20))
             .build()
             .map_err(|_| Error::Transport)?;
-        let mut session = Self {
+        Ok(Self {
             store,
             identity,
             http,
@@ -50,9 +62,9 @@ impl Session {
             offset: 0,
             task: 1,
             capture: capture.map(Capture::new).transpose()?,
-        };
-        session.initialize().await?;
-        Ok(session)
+            #[cfg(test)]
+            test_server: None,
+        })
     }
     pub fn device_info(&self) -> String {
         format!(
@@ -110,7 +122,7 @@ impl Session {
             match request.body(packet.body.clone()).send().await {
                 Ok(response) => break response,
                 Err(error) => {
-                    if attempt >= 1 {
+                    if attempt >= 1 || !retryable(endpoint) {
                         let _ = error;
                         return Err(Error::Transport);
                     }
@@ -225,6 +237,10 @@ impl Session {
         command: u32,
         message: M,
     ) -> Result<R> {
+        #[cfg(test)]
+        if let Some(server) = &self.test_server {
+            return server.api(command, message);
+        }
         let key = self
             .key
             .clone()
@@ -275,5 +291,25 @@ impl Session {
                 .group
                 .ok_or(Error::Invalid("group response missing group"))?,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_read_requests_may_be_replayed() {
+        assert!(retryable(Endpoint::Timestamp));
+        assert!(retryable(Endpoint::Api(transport::GROUP)));
+        for endpoint in [
+            Endpoint::Register,
+            Endpoint::Ecdh,
+            Endpoint::Api(transport::SEND_CLIPBOARD),
+            Endpoint::Api(transport::CONFIRM_BIND),
+            Endpoint::Api(transport::JOIN),
+            Endpoint::Api(transport::UNBIND),
+        ] {
+            assert!(!retryable(endpoint));
+        }
     }
 }

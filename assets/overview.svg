@@ -9,8 +9,8 @@
 <filter id="sh" x="-10%" y="-10%" width="120%" height="130%"><feDropShadow dx="0" dy="6" stdDeviation="10" flood-color="#173b32" flood-opacity="0.10"/></filter>
 </defs>
 <rect width="1200" height="600" rx="34" fill="url(#bg)"/>
-<text x="64" y="88" class="zh" font-size="42" font-weight="800" fill="#16211f">一台电脑 + 一部手机，剪贴板双向同步</text>
-<text x="64" y="128" class="zh" font-size="21" fill="#5f716c">支持 Windows、macOS、Linux 和 Android；微信输入法可装可不装。</text>
+<text x="64" y="88" class="zh" font-size="42" font-weight="800" fill="#16211f">一台设备复制，同组设备都能粘贴</text>
+<text x="64" y="128" class="zh" font-size="21" fill="#5f716c">支持 Windows、macOS、Linux 和 Android，无需安装微信输入法。</text>
 
 <!-- desktop side -->
 <g filter="url(#sh)">
@@ -59,12 +59,13 @@
 <circle cx="600" cy="250" r="38" fill="#1f5d4f"/>
 <text x="600" y="245" text-anchor="middle" class="zh" font-size="16" font-weight="700" fill="#ffffff">模式 A</text>
 <text x="600" y="265" text-anchor="middle" class="zh" font-size="12" fill="#d7efe6">六位码配对</text>
+<text x="600" y="322" text-anchor="middle" class="zh" font-size="17" font-weight="700" fill="#1f5d4f">设备组自动同步文字和图片</text>
 
 <!-- arrow mode B -->
 <path d="M420 422 C 580 510, 750 495, 816 415" fill="none" stroke="#315d8a" stroke-width="3.5" stroke-dasharray="10 8" stroke-linecap="round"/>
 <path d="M816 415 l -15 3 l 8 10 z" fill="#315d8a"/>
 <rect x="474" y="500" width="252" height="54" rx="27" fill="#ffffff" stroke="#c8d9ea"/>
 <text x="600" y="523" text-anchor="middle" class="zh" font-size="14" font-weight="700" fill="#315d8a">模式 B：手机浏览器打开网页</text>
-<text x="600" y="542" text-anchor="middle" class="zh" font-size="12" fill="#54769b">需要连同一个 Wi-Fi</text>
+<text x="600" y="542" text-anchor="middle" class="zh" font-size="12" fill="#54769b">同一 Wi-Fi 下仅收发文字</text>
 
 </svg>

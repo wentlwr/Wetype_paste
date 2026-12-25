@@ -2,8 +2,23 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-NDK="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-/home/yz/android-sdk/ndk/27.2.12479018}}"
-HOST_TAG="linux-x86_64"
+NDK="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}"
+if [[ -z "$NDK" ]]; then
+  SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+  if [[ -z "$SDK" && -f "$ROOT/local.properties" ]]; then
+    SDK=$(sed -n 's/^[[:space:]]*sdk[.]dir[[:space:]]*=[[:space:]]*//p' "$ROOT/local.properties" | tr -d '\r' | sed 's/\\ / /g')
+  fi
+  if [[ -z "$SDK" ]]; then
+    echo 'Set ANDROID_NDK_HOME, ANDROID_HOME or sdk.dir in android/local.properties.' >&2
+    exit 1
+  fi
+  NDK="$SDK/ndk/${ANDROID_NDK_VERSION:-27.2.12479018}"
+fi
+case "$(uname -s)-$(uname -m)" in
+  Linux-x86_64) HOST_TAG=linux-x86_64 ;;
+  Darwin-x86_64|Darwin-arm64) HOST_TAG=darwin-x86_64 ;;
+  *) echo 'Build on Linux x86_64 or macOS with the Android NDK.' >&2; exit 1 ;;
+esac
 TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/$HOST_TAG"
 CARGO="${CARGO_HOME:-$HOME/.cargo}/bin/cargo"
 RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-1.92.0}"
@@ -37,7 +52,7 @@ for entry in "${TARGETS[@]}"; do
   fi
 
   lower="${target//-/_}"
-  upper="${lower^^}"
+  upper=$(printf '%s' "$lower" | tr '[:lower:]' '[:upper:]')
   export "CARGO_TARGET_${upper}_LINKER=$linker"
   export "CC_${lower}=$linker"
   export "CXX_${lower}=$TOOLCHAIN/bin/${linker_name}++"
@@ -47,7 +62,7 @@ for entry in "${TARGETS[@]}"; do
   "$CARGO" "+$RUSTUP_TOOLCHAIN" build \
     --manifest-path core/Cargo.toml \
     --target "$target" \
-    --release
+    --release --locked
 
   out="target/$target/release/libwetype_core.so"
   dest="app/src/main/jniLibs/$abi/libwetype_core.so"

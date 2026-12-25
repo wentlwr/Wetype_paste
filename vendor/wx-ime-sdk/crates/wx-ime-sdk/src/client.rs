@@ -18,6 +18,7 @@ pub struct ClientOptions {
     pub state_dir: PathBuf,
     pub device_name: String,
     pub capture_dir: Option<PathBuf>,
+    pub text_only: bool,
 }
 impl ClientOptions {
     pub fn new(state_dir: impl Into<PathBuf>, device_name: impl Into<String>) -> Self {
@@ -25,10 +26,17 @@ impl ClientOptions {
             state_dir: state_dir.into(),
             device_name: device_name.into(),
             capture_dir: None,
+            text_only: false,
         }
+    }
+    /// Skip image objects before any network download or disk cache write.
+    pub fn text_only(mut self) -> Self {
+        self.text_only = true;
+        self
     }
 }
 pub(crate) struct Inner {
+    pub text_only: bool,
     pub session: Mutex<Session>,
     pub closed: AtomicBool,
     pub lifetime: tokio_util::sync::CancellationToken,
@@ -42,11 +50,19 @@ pub struct Client {
 }
 impl Client {
     pub async fn open(options: ClientOptions) -> Result<Self> {
+        let client = Self::open_local(options)?;
+        client.reconnect().await?;
+        Ok(client)
+    }
+    /// Hold the identity lock and read local state without contacting the network.
+    /// Use reconnect() to initialize a cloud session when desired.
+    pub fn open_local(options: ClientOptions) -> Result<Self> {
         let store = Store::open(options.state_dir, options.device_name)?;
         let cos = crate::clipboard::cos::Cos::new(options.capture_dir.clone())?;
-        let session = Session::open(store, options.capture_dir).await?;
+        let session = Session::new(store, options.capture_dir)?;
         Ok(Self {
             inner: Arc::new(Inner {
+                text_only: options.text_only,
                 session: Mutex::new(session),
                 closed: AtomicBool::new(false),
                 lifetime: tokio_util::sync::CancellationToken::new(),

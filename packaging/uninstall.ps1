@@ -9,10 +9,11 @@ Default behaviour (conservative):
   4. remove the install directory from the user PATH
   5. keep the installed binaries and the state directory
 
-  -RemoveBin  also delete the install directory
-              (%LOCALAPPDATA%\Programs\wetype-paste)
-  -Purge      also delete the state directory (%LOCALAPPDATA%\wetype-paste):
-              device identity, pairings, bridge tokens and logs
+  -RemoveBin  also delete the two installed executables
+  -Purge      also delete known state files (identity, pairings, bridge
+              tokens, logs and cached images). This cannot be undone.
+              Other files and custom directories are preserved. A custom
+              WETYPE_PASTE_STATE needs a WeType identity.json and identity.lock.
 
 This file is intentionally ASCII-only for Windows PowerShell 5.1.
 #>
@@ -26,17 +27,86 @@ $ErrorActionPreference = 'Stop'
 
 $InstallDir = Join-Path $env:LOCALAPPDATA 'Programs\wetype-paste'
 $StateDir = Join-Path $env:LOCALAPPDATA 'wetype-paste'
+$CustomState = -not [string]::IsNullOrEmpty($env:WETYPE_PASTE_STATE)
+if ($CustomState) {
+    $StateDir = $env:WETYPE_PASTE_STATE
+    if ($Purge) {
+        if ($StateDir -match '(^|[\\/])\.\.([\\/]|$)') {
+            throw 'Refusing to purge a state path containing ..'
+        }
+        $provider = $drive = $null
+        $StateDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($StateDir, [ref]$provider, [ref]$drive)
+        if ($provider.Name -ne 'FileSystem') { throw 'Refusing to purge a non-filesystem path' }
+    }
+}
 $RunKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $RunValueName = 'WeTypePaste'
 $FirewallRuleName = 'WeType Paste (LAN bridge)'
 
 function Write-Info([string]$Message) { Write-Host $Message }
 
+# Resolve-Path alone does not detect directory junctions. Check each existing
+# component, including ancestors outside the application directory.
+function Assert-PlainPath([string]$Path) {
+    while ($Path) {
+        if (Test-Path -LiteralPath $Path) {
+            if ([IO.File]::GetAttributes($Path) -band [IO.FileAttributes]::ReparsePoint) {
+                throw "Refusing to follow a link or junction: $Path"
+            }
+        }
+        $parent = [IO.Directory]::GetParent($Path)
+        if (-not $parent) { break }
+        $Path = $parent.FullName
+    }
+}
+
+function Assert-StateDirectory {
+    Assert-PlainPath $StateDir
+    if (-not (Test-Path -LiteralPath $StateDir)) { return }
+    $dir = Get-Item -LiteralPath $StateDir -Force
+    if (-not $dir.PSIsContainer -or -not $dir.Parent -or $dir.FullName -ieq $HOME) {
+        throw "Refusing to purge unsafe state path: $StateDir"
+    }
+    foreach ($name in 'identity.json', 'identity.lock', 'bridge', 'bridge\tls', 'logs', 'cache') {
+        Assert-PlainPath (Join-Path $StateDir $name)
+    }
+    if ($CustomState) {
+        # Older releases have no marker file. Check the SDK's device code and lock.
+        $identity = Join-Path $StateDir 'identity.json'
+        $pattern = '"device_code"\s*:\s*"ANDUniClipboard;rese[0-9a-fA-F]{44}"'
+        if (-not (Test-Path -LiteralPath $identity -PathType Leaf) -or
+            -not (Test-Path -LiteralPath (Join-Path $StateDir 'identity.lock') -PathType Leaf) -or
+            -not (Select-String -LiteralPath $identity -Pattern $pattern -CaseSensitive -Quiet -Encoding UTF8)) {
+            throw "Cannot verify this custom WeType Paste state directory: $StateDir"
+        }
+    }
+}
+
+function Remove-KnownFile([string]$Path) {
+    if (Test-Path -LiteralPath $Path -PathType Leaf) {
+        if ([IO.File]::GetAttributes($Path) -band [IO.FileAttributes]::ReparsePoint) {
+            Write-Warning "Kept link: $Path"
+            return
+        }
+        [IO.File]::Delete($Path)
+    }
+}
+
+function Remove-EmptyDirectory([string]$Path) {
+    if (Test-Path -LiteralPath $Path -PathType Container) {
+        # Directory.Delete without recursion fails safely on non-empty folders.
+        try { [IO.Directory]::Delete($Path) } catch [IO.IOException] { }
+    }
+}
+
+if ($Purge) { Assert-StateDirectory }
+if ($RemoveBin) { Assert-PlainPath $InstallDir }
 $installedCli = Join-Path $InstallDir 'wetype-paste.exe'
 
 # 1. Stop the daemon. The CLI stop request is graceful; taskkill is the
 #    fallback for a daemon that does not answer.
-if (Test-Path -LiteralPath $installedCli -PathType Leaf) {
+if ((Test-Path -LiteralPath $installedCli -PathType Leaf) -and
+    -not ([IO.File]::GetAttributes($installedCli) -band [IO.FileAttributes]::ReparsePoint)) {
     try {
         $stopProc = Start-Process -FilePath $installedCli -ArgumentList 'stop' -WindowStyle Hidden -Wait -PassThru
         if ($stopProc.ExitCode -ne 0) {
@@ -108,33 +178,38 @@ if ($null -ne $userPath -and $userPath.Trim().Length -gt 0) {
 
 # 5. Remove the binaries if requested; otherwise keep them.
 if ($RemoveBin) {
-    if (Test-Path -LiteralPath $InstallDir -PathType Container) {
-        $expected = Join-Path $env:LOCALAPPDATA 'Programs\wetype-paste'
-        $resolved = (Resolve-Path -LiteralPath $InstallDir).ProviderPath
-        if ($resolved -ieq $expected) {
-            Remove-Item -LiteralPath $resolved -Recurse -Force
-            Write-Info "Removed install directory: $resolved"
-        } else {
-            Write-Warning ('Refusing to remove unexpected path: ' + $resolved)
-        }
-    } else {
-        Write-Info 'Install directory not present.'
-    }
+    Assert-PlainPath $InstallDir
+    Remove-KnownFile $installedCli
+    Remove-KnownFile (Join-Path $InstallDir 'wetype-paste-daemon.exe')
+    Remove-EmptyDirectory $InstallDir
+    Write-Info "Cleaned installed binaries in: $InstallDir"
 } else {
     Write-Info "Kept installed binaries in: $InstallDir (use -RemoveBin to delete them)"
 }
 
-# 6. Remove the state directory if requested.
+# 6. Remove only known state files. Never remove an entire tree.
 if ($Purge) {
+    Assert-StateDirectory
     if (Test-Path -LiteralPath $StateDir -PathType Container) {
-        $expected = Join-Path $env:LOCALAPPDATA 'wetype-paste'
-        $resolved = (Resolve-Path -LiteralPath $StateDir).ProviderPath
-        if ($resolved -ieq $expected) {
-            Remove-Item -LiteralPath $resolved -Recurse -Force
-            Write-Info "Removed state directory: $resolved (device identity, pairings and bridge tokens cleared)"
-        } else {
-            Write-Warning ('Refusing to remove unexpected path: ' + $resolved)
+        $cache = Join-Path $StateDir 'cache'
+        if (Test-Path -LiteralPath $cache -PathType Container) {
+            foreach ($file in Get-ChildItem -LiteralPath $cache -File -Force) {
+                if ($file.Name -cmatch '^[0-9]+-[0-9]+-[0-9a-fA-F]{64}\.image$') {
+                    Remove-KnownFile $file.FullName
+                }
+            }
         }
+        foreach ($name in 'bridge.json', 'bridge\phones.json', 'bridge\tls\cert.pem', 'bridge\tls\key.pem',
+                          'logs\daemon.log', 'logs\daemon.log.1', 'logs\daemon.err.log', 'identity.lock', 'identity.json') {
+            Remove-KnownFile (Join-Path $StateDir $name)
+        }
+        if (-not $CustomState) {
+            foreach ($name in 'bridge\tls', 'bridge', 'logs', 'cache') {
+                Remove-EmptyDirectory (Join-Path $StateDir $name)
+            }
+            Remove-EmptyDirectory $StateDir
+        }
+        Write-Info "Cleaned known state files in: $StateDir (unrelated files kept)"
     } else {
         Write-Info 'State directory not present.'
     }

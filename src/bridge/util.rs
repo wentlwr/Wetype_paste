@@ -52,9 +52,7 @@ pub(crate) fn sanitize_text(text: &str, max_chars: usize) -> String {
 
 pub(crate) fn render_qr(text: &str) -> String {
     match qrcode::QrCode::new(text.as_bytes()) {
-        Ok(code) => code
-            .render::<qrcode::render::unicode::Dense1x2>()
-            .build(),
+        Ok(code) => code.render::<qrcode::render::unicode::Dense1x2>().build(),
         Err(_) => String::new(),
     }
 }
@@ -74,30 +72,22 @@ pub(crate) fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     }
 }
 
-/// 写入私有文件：Unix 上尽量以 0600 权限创建并收紧已有文件。
+/// 同目录原子替换。写入或刷盘失败时保留旧文件，绝不先截断名单或私钥。
 pub(crate) fn write_private(path: &Path, content: &[u8]) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        create_private_dir(parent)?;
-    }
+    use std::io::Write;
+
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    create_private_dir(dir)?;
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    file.write_all(content)?;
+    file.as_file().sync_all()?;
+    file.persist(path).map_err(|error| error.error)?;
     #[cfg(unix)]
-    {
-        use std::io::Write;
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(path)?;
-        file.write_all(content)?;
-        file.flush()?;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-        Ok(())
-    }
-    #[cfg(not(unix))]
-    {
-        std::fs::write(path, content)
-    }
+    std::fs::File::open(dir)?.sync_all()?;
+    Ok(())
 }
 
 /// 获取本机出口局域网 IP：UDP connect 不发包，只让内核选出路由源地址。

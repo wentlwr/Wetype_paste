@@ -7,18 +7,15 @@ import android.net.Uri;
 import android.os.Binder;
 import android.os.Bundle;
 import android.os.PersistableBundle;
+import android.os.SystemClock;
 import android.util.Log;
 
-import java.lang.reflect.Executable;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
-import java.nio.charset.StandardCharsets;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
 import io.github.libxposed.api.XposedInterface;
 import io.github.libxposed.api.XposedModule;
@@ -33,7 +30,7 @@ public final class WetypeLinkModule extends XposedModule {
     private final Set<String> hookedMethods = new HashSet<>();
     private boolean hooksInstalled;
     private volatile Context systemContext;
-    private volatile ExecutorService captureExecutor;
+    private final CaptureQueue captureQueue = new CaptureQueue();
 
     @Override
     public void onModuleLoaded(XposedModuleInterface.ModuleLoadedParam param) {
@@ -88,9 +85,10 @@ public final class WetypeLinkModule extends XposedModule {
                         .intercept(chain -> {
                             Object receiver = chain.getThisObject();
                             List<Object> args = chain.getArgs();
+                            long captured = SystemClock.elapsedRealtimeNanos();
                             Object result = chain.proceed();
                             try {
-                                captureFromChain(receiver, args);
+                                captureFromChain(receiver, args, captured);
                             } catch (Throwable ignored) {
                                 // The clipboard write already succeeded; capture is best effort.
                             }
@@ -124,57 +122,31 @@ public final class WetypeLinkModule extends XposedModule {
         return null;
     }
 
-    private void captureFromChain(Object clipboardImpl, List<Object> args) {
+    private void captureFromChain(Object clipboardImpl, List<Object> args, long captured) {
         if (args == null || args.isEmpty() || !(args.get(0) instanceof ClipData)) {
             return;
         }
-        ClipData clip = (ClipData) args.get(0);
-        if (clip.getItemCount() <= 0) {
-            return;
-        }
-        ClipboardImplSnapshot snapshot = ClipboardImplSnapshot.inspect(clip);
-        if (snapshot == null) {
-            return;
-        }
-        int uid = Binder.getCallingUid();
-        if (uid / 100000 != 0) {
+        int sourceUid = Binder.getCallingUid();
+        if (sourceUid / 100000 != 0) {
             return;
         }
         Context context = resolveContext(clipboardImpl);
         if (context == null) {
             return;
         }
-        String text = snapshot.text;
-        ExecutorService executor = captureExecutor;
-        if (executor == null) {
-            synchronized (this) {
-                executor = captureExecutor;
-                if (executor == null) {
-                    executor = Executors.newSingleThreadExecutor(runnable -> {
-                        Thread thread = new Thread(runnable, "WeTypeLinkCapture");
-                        thread.setDaemon(true);
-                        return thread;
-                    });
-                    captureExecutor = executor;
-                }
-            }
-        }
+        // Query system services as system_server, never under the copying app's UID.
+        boolean enabled;
+        long identity = Binder.clearCallingIdentity();
         try {
-            final Context targetContext = context;
-            executor.execute(() -> deliver(targetContext, text));
-        } catch (Throwable ignored) {
-            // Best effort: never affect the clipboard write path.
+            enabled = CaptureGate.enabled(context) && CaptureGate.storageReady(context);
+        } finally {
+            Binder.restoreCallingIdentity(identity);
         }
-    }
-
-    private static final class ClipboardImplSnapshot {
-        final String text;
-
-        private ClipboardImplSnapshot(String text) {
-            this.text = text;
-        }
-
-        static ClipboardImplSnapshot inspect(ClipData clip) {
+        captureQueue.offer(captured, enabled, () -> {
+            ClipData clip = (ClipData) args.get(0);
+            if (clip.getItemCount() <= 0) {
+                return null;
+            }
             ClipDescription description = clip.getDescription();
             if (description == null) {
                 return null;
@@ -192,19 +164,27 @@ public final class WetypeLinkModule extends XposedModule {
             if (item == null) {
                 return null;
             }
+            Uri uri = item.getUri();
+            if (uri != null && description.hasMimeType("image/*")) {
+                if (clip.getItemCount() != 1 || !SyncPolicy.allowedImageUri(uri.getScheme(), uri.getAuthority())) {
+                    return null;
+                }
+                return () -> {
+                    try {
+                        if (canDeliver(context, captured)
+                                && ClipboardGrant.grant(clipboardImpl, clip, sourceUid, Uri.class, uri)) {
+                            deliver(context, SyncBus.IMAGE_URI, uri.toString(), captured);
+                        }
+                    } catch (Throwable ignored) {
+                        // Unknown ROM or a revoked grant. Never fall back to a privileged read.
+                    }
+                };
+            }
             CharSequence value = item.getText();
-            if (value == null) {
-                return null;
-            }
-            String text = value.toString();
-            if (text.isEmpty() || text.length() > SyncPolicy.MAX_INLINE_BYTES) {
-                return null;
-            }
-            if (text.getBytes(StandardCharsets.UTF_8).length > SyncPolicy.MAX_INLINE_BYTES) {
-                return null;
-            }
-            return new ClipboardImplSnapshot(text);
-        }
+            String text = value == null ? null : value.toString();
+            return SyncPolicy.classifyOutgoing(text) == SyncPolicy.Decision.SEND
+                    ? () -> deliver(context, "text", text, captured) : null;
+        });
     }
 
     private Context resolveContext(Object clipboardImpl) {
@@ -298,10 +278,19 @@ public final class WetypeLinkModule extends XposedModule {
         return null;
     }
 
-    private static void deliver(Context context, String text) {
+    private static boolean canDeliver(Context context, long captured) {
+        return SystemClock.elapsedRealtimeNanos() - captured <= SyncBus.MAX_CAPTURE_AGE_NS
+                && CaptureGate.enabled(context) && CaptureGate.storageReady(context);
+    }
+
+    private static void deliver(Context context, String key, String value, long captured) {
         try {
+            if (!canDeliver(context, captured)) {
+                return;
+            }
             Bundle extras = new Bundle();
-            extras.putString("text", text);
+            extras.putLong(SyncBus.CAPTURED_AT, captured);
+            extras.putString(key, value);
             context.getContentResolver().call(
                     Uri.parse(SyncBus.PROVIDER_URI), "capture", null, extras);
         } catch (Throwable ignored) {

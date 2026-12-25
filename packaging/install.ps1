@@ -9,6 +9,10 @@ Install or upgrade WeType Paste for the current user (Windows).
   - optionally adds an inbound firewall rule for TCP 17321 (Private profile)
   - starts the daemon hidden unless -NoStart is given
 
+-NoStart skips only the immediate launch. Logon autostart is still registered.
+For a one-off run without autostart, skip installation and run
+.\wetype-paste.exe run directly from the extracted archive.
+
 Self-contained: no admin rights required (the firewall step is skipped with a
 warning when it fails). Re-running upgrades in place and never touches the
 state directory %LOCALAPPDATA%\wetype-paste (identity, pairings, logs).
@@ -149,7 +153,7 @@ if (-not $NoStart) {
     Start-Sleep -Milliseconds 500
     Write-Info 'Daemon started.'
 } else {
-    Write-Info 'Daemon not started (-NoStart).'
+    Write-Info 'Daemon not started now (-NoStart). It will start at next logon.'
 }
 
 Write-Info ''

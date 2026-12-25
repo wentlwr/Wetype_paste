@@ -21,6 +21,11 @@ pub fn default_state_dir() -> PathBuf {
             return PathBuf::from(dir);
         }
     }
+    registered_state_dir()
+}
+
+/// Launchers operate on the default state, not a CLI --state override.
+pub fn registered_state_dir() -> PathBuf {
     #[cfg(target_os = "windows")]
     {
         if let Some(local) = std::env::var_os("LOCALAPPDATA") {
@@ -49,7 +54,10 @@ pub fn default_state_dir() -> PathBuf {
         }
         if let Some(home) = std::env::var_os("HOME") {
             if !home.is_empty() {
-                return PathBuf::from(home).join(".local").join("state").join("wetype-paste");
+                return PathBuf::from(home)
+                    .join(".local")
+                    .join("state")
+                    .join("wetype-paste");
             }
         }
     }
@@ -61,7 +69,9 @@ pub fn hostname() -> String {
     let raw = if cfg!(target_os = "windows") {
         std::env::var("COMPUTERNAME").ok()
     } else {
-        std::env::var("HOSTNAME").ok().filter(|value| !value.is_empty())
+        std::env::var("HOSTNAME")
+            .ok()
+            .filter(|value| !value.is_empty())
     }
     .or_else(|| {
         std::fs::read_to_string("/etc/hostname")
@@ -167,6 +177,8 @@ pub fn restart_daemon() -> Result<()> {
         use std::os::windows::process::CommandExt;
         std::process::Command::new(&daemon)
             .arg("run")
+            .arg("--state")
+            .arg(registered_state_dir())
             .creation_flags(0x0800_0000)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
@@ -185,7 +197,10 @@ mod tests {
     fn state_dir_override_wins() {
         let previous = std::env::var_os("WETYPE_PASTE_STATE");
         std::env::set_var("WETYPE_PASTE_STATE", "/tmp/wetype-paste-test-state");
-        assert_eq!(default_state_dir(), PathBuf::from("/tmp/wetype-paste-test-state"));
+        assert_eq!(
+            default_state_dir(),
+            PathBuf::from("/tmp/wetype-paste-test-state")
+        );
         match previous {
             Some(value) => std::env::set_var("WETYPE_PASTE_STATE", value),
             None => std::env::remove_var("WETYPE_PASTE_STATE"),

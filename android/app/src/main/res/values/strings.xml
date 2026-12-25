@@ -3,5 +3,7 @@
     <string name="app_name">WeType Paste</string>
     <string name="app_wordmark" translatable="false">WETYPE PASTE</string>
     <string name="pairing_confirm_hint">%1$s 请求加入设备组。请核对电脑端名称，再点“确认配对”。</string>
-    <string name="xposed_description">让未安装微信输入法的 Android 设备加入微信输入法设备组，通过 LSPosed 系统剪贴板钩子与电脑端（微信输入法或 wetype-paste 客户端）同步文本。</string>
+    <string name="lock_policy">开机后自动启动，首次解锁后开始同步。熄屏和锁屏时仍收发文字和图片，点“停止同步”可同时关闭自启。</string>
+    <string name="remove_device">将请求把以下设备移出设备组，它会停止与组内设备同步。只对所选设备发送解除配对请求。\n\n%1$s</string>
+    <string name="xposed_description">让未安装微信输入法的 Android 设备加入微信输入法设备组，通过 LSPosed 系统剪贴板钩子与电脑端（微信输入法或 wetype-paste 客户端）同步文字和图片。</string>
 </resources>

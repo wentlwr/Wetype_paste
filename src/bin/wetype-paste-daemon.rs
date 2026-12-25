@@ -15,11 +15,13 @@ fn main() {
     }
     let options = DaemonOptions {
         state: state.clone(),
+        name: None,
         sync: SyncOptions {
             local_interval: Duration::from_millis(400),
             poll_interval: Duration::from_secs(1),
             send_current: false,
             bridge: true,
+            lan_only: false,
         },
     };
     let runtime = match tokio::runtime::Builder::new_multi_thread()

@@ -30,6 +30,31 @@ pub struct DownloadedImage {
     pub bytes: usize,
     pub sha256: String,
 }
+impl DownloadedImage {
+    /// Read the bounded, verified payload before acknowledging the receipt.
+    /// Acknowledgement removes the SDK cache file.
+    pub async fn read_verified(&self) -> crate::Result<Vec<u8>> {
+        let bytes = crate::storage::read_limited(&self.path, crate::MAX_IMAGE_BYTES).await?;
+        if bytes.is_empty()
+            || bytes.len() != self.bytes
+            || wx_ime_protocol::crypto::sha256(&bytes) != self.sha256
+        {
+            return Err(crate::Error::Invalid("pending image cache integrity"));
+        }
+        Ok(bytes)
+    }
+
+    /// A missing or corrupt cache entry cannot be applied on retry. Other
+    /// filesystem failures may be transient and must not cause an early ACK.
+    pub async fn read_available(&self) -> crate::Result<Option<Vec<u8>>> {
+        match self.read_verified().await {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(crate::Error::Invalid(_)) => Ok(None),
+            Err(crate::Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+}
 #[derive(Clone, Serialize, Deserialize)]
 pub enum ClipboardContent {
     Text(String),

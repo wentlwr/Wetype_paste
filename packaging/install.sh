@@ -4,8 +4,8 @@
 # - Linux: installs the binaries and a systemd --user unit, then enables it.
 # - macOS: installs the binaries and a LaunchAgent, then bootstraps it.
 #
-# Self-contained: no network access, no sudo. Re-running it upgrades in place
-# and never touches the state directory (identity.json, pairings, bridge data).
+# Self-contained: no network access, no sudo. Re-running upgrades in place and
+# preserves identity, pairings and bridge data. macOS creates missing log dirs.
 # Written for bash 3.2 (the stock bash on macOS); avoid bash 4+ features.
 set -euo pipefail
 
@@ -18,6 +18,8 @@ Usage: bash install.sh [--bin-dir DIR] [--no-start] [--no-bridge]
                   parent, or <repo>/target/release.
   --no-start      Register autostart, but do not start the service now.
                   (Linux: enable only; macOS: write the plist, skip bootstrap.)
+                  For a one-off run without autostart, skip this script and run
+                  ./wetype-paste run directly from the extracted archive.
   --no-bridge     Start the daemon with --no-bridge (the LAN phone bridge stays
                   disabled and `wetype-paste phone` is refused until removed
                   from the unit / LaunchAgent and the service is restarted).
@@ -268,7 +270,8 @@ install_macos() {
     install_binary "$src_dir/wetype-paste" "$install_dir/wetype-paste"
     install_binary "$src_dir/wetype-paste-daemon" "$install_dir/wetype-paste-daemon"
 
-    mkdir -p "$plist_dir" "$logs_dir"
+    mkdir -p "$plist_dir"
+    (umask 077 && mkdir -p "$logs_dir")
 
     daemon_log="$logs_dir/daemon.log"
     err_log="$logs_dir/daemon.err.log"

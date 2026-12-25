@@ -5,12 +5,13 @@ plugins {
 android {
     namespace = "com.wetype.link"
     compileSdk = 36
+    testOptions.unitTests.isIncludeAndroidResources = true
 
     defaultConfig {
         applicationId = "com.wetype.link"
         minSdk = 29
         targetSdk = 36
-        versionCode = 7
+        versionCode = 8
         versionName = "0.4.1"
     }
 
@@ -26,7 +27,8 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            // Only scripts/sign-release.sh has access to the distribution key.
+            signingConfig = null
         }
     }
 
@@ -43,7 +45,10 @@ android {
 }
 
 dependencies {
+    implementation("androidx.core:core:1.16.0")
     compileOnly("io.github.libxposed:api:101.0.1")
     compileOnly("io.github.libxposed:interface:101.0.0")
     implementation("io.github.libxposed:service:101.0.0")
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.16.1")
 }

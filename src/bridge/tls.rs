@@ -40,9 +40,7 @@ pub(crate) fn server_config(
     let (cert_pem, key_pem) = generate_self_signed(host_hint)?;
     let config = build_config(&cert_pem, &key_pem).context("构建自签 TLS 配置失败")?;
     if let Err(error) = write_files(&tls_dir, &cert_path, &key_path, &cert_pem, &key_pem) {
-        crate::log_error!(
-            "[wetype-paste] 保存自签证书失败（本次使用临时证书）: {error}"
-        );
+        crate::log_error!("[wetype-paste] 保存自签证书失败（本次使用临时证书）: {error}");
     }
     Ok(Arc::new(config))
 }
@@ -62,7 +60,8 @@ fn build_config(cert_pem: &str, key_pem: &str) -> Result<ServerConfig> {
     if certs.is_empty() {
         bail!("TLS 证书 PEM 中没有证书");
     }
-    let key = PrivateKeyDer::from_pem_slice(key_pem.as_bytes()).context("解析 TLS 私钥 PEM 失败")?;
+    let key =
+        PrivateKeyDer::from_pem_slice(key_pem.as_bytes()).context("解析 TLS 私钥 PEM 失败")?;
     // 显式指定 ring provider，不依赖全局 install_default（重复启动/测试互不影响）
     #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
@@ -123,7 +122,7 @@ fn write_files(
     key_pem: &str,
 ) -> std::io::Result<()> {
     super::util::create_private_dir(tls_dir)?;
-    std::fs::write(cert_path, cert_pem)?;
+    super::util::write_private(cert_path, cert_pem.as_bytes())?;
     super::util::write_private(key_path, key_pem.as_bytes())?;
     Ok(())
 }

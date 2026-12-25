@@ -1,34 +1,24 @@
-use super::util::{
-    ct_eq, now_ms, random_hex, render_qr, sanitize_text, sha256_hex, write_private,
-};
-use super::{BridgeInfo, BridgeSnapshot, PhoneSink, PhoneView};
+use super::util::{ct_eq, now_ms, random_hex, render_qr, sanitize_text, sha256_hex, write_private};
+use super::{BridgeInfo, BridgeSnapshot, PhoneSink, PhoneView, Refresh};
+use anyhow::Context;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
-use tokio::sync::{broadcast, watch, Notify};
+use tokio::sync::{watch, Notify};
 use tokio::task::JoinHandle;
 
 pub(crate) const MAX_PHONES: usize = 32;
 pub(crate) const JOIN_TOKEN_TTL: Duration = Duration::from_secs(300);
 pub(crate) const MAX_TEXT_BYTES: usize = 2 * 1024 * 1024;
 
-const EVENT_CAPACITY: usize = 256;
 const MAX_NAME_CHARS: usize = 24;
 const MAX_UA_CHARS: usize = 200;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-fn read<T>(lock: &RwLock<T>) -> RwLockReadGuard<'_, T> {
-    lock.read().unwrap_or_else(|e| e.into_inner())
-}
-
-fn write<T>(lock: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
-    lock.write().unwrap_or_else(|e| e.into_inner())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -42,9 +32,18 @@ pub(crate) struct PhoneRecord {
     pub last_seen: u64,
 }
 
+#[derive(Default)]
+struct Phones {
+    records: Vec<PhoneRecord>,
+    // 每台手机的所有会话共用一个只会变成 true 的撤销信号，独立于剪贴板流量。
+    online: HashMap<String, watch::Sender<bool>>,
+    pending_revokes: HashSet<String>,
+}
+
 struct JoinToken {
     token: String,
     expires_at: Instant,
+    qr: String,
 }
 
 #[derive(Debug)]
@@ -55,36 +54,24 @@ pub(crate) enum JoinError {
     Internal(String),
 }
 
-#[derive(Debug, Clone)]
 pub(crate) struct CachedClip {
-    pub text: String,
-    pub ts: u64,
-}
-
-/// 广播给所有已认证在线手机的事件。
-#[derive(Debug, Clone)]
-pub(crate) enum Event {
-    /// 预序列化好的 `clip` 消息 JSON。
-    Clip(Arc<str>),
-    /// 被吊销的手机 id；对应连接应关闭。
-    Revoke(String),
+    text: String,
+    origin: &'static str,
+    pub payload: String,
 }
 
 struct Inner {
     phones_path: PathBuf,
-    base_url: String,
-    info: RwLock<BridgeInfo>,
+    info: BridgeInfo,
     join: Mutex<Option<JoinToken>>,
     join_ttl: Duration,
-    phones: Mutex<Vec<PhoneRecord>>,
-    online: Mutex<HashMap<String, BTreeSet<u64>>>,
-    next_conn_id: AtomicU64,
+    phones: Mutex<Phones>,
+    retry_revoke: Notify,
     next_clip_id: AtomicU64,
-    clip: Mutex<Option<CachedClip>>,
-    events: broadcast::Sender<Event>,
+    clip: watch::Sender<Option<Arc<CachedClip>>>,
     shutdown_tx: watch::Sender<bool>,
     running: AtomicBool,
-    notify: Arc<Notify>,
+    refresh: Refresh,
     pc_name: String,
     sink: PhoneSink,
     server_task: Mutex<Option<JoinHandle<()>>>,
@@ -101,37 +88,32 @@ impl Shared {
         info: BridgeInfo,
         pc_name: String,
         sink: PhoneSink,
-        notify: Arc<Notify>,
+        refresh: Refresh,
         join_ttl: Duration,
-    ) -> Self {
-        let bridge_dir = state_dir.join("bridge");
-        let phones_path = bridge_dir.join("phones.json");
-        let phones = load_phones(&phones_path);
-        let (events, _) = broadcast::channel(EVENT_CAPACITY);
-        let (shutdown_tx, _) = watch::channel(false);
-        let shared = Self {
+    ) -> anyhow::Result<Self> {
+        let phones_path = state_dir.join("bridge").join("phones.json");
+        let phones = Phones {
+            records: load_phones(&phones_path).context("读取手机授权列表失败")?,
+            ..Phones::default()
+        };
+        Ok(Self {
             inner: Arc::new(Inner {
                 phones_path,
-                base_url: info.url.clone(),
-                info: RwLock::new(info),
+                info,
                 join: Mutex::new(None),
                 join_ttl,
                 phones: Mutex::new(phones),
-                online: Mutex::new(HashMap::new()),
-                next_conn_id: AtomicU64::new(1),
+                retry_revoke: Notify::new(),
                 next_clip_id: AtomicU64::new(1),
-                clip: Mutex::new(None),
-                events,
-                shutdown_tx,
+                clip: watch::channel(None).0,
+                shutdown_tx: watch::channel(false).0,
                 running: AtomicBool::new(true),
-                notify,
+                refresh,
                 pc_name,
                 sink,
                 server_task: Mutex::new(None),
             }),
-        };
-        shared.issue_join_token();
-        shared
+        })
     }
 
     pub(crate) fn set_server_task(&self, task: JoinHandle<()>) {
@@ -146,100 +128,93 @@ impl Shared {
         &self.inner.pc_name
     }
 
-    pub(crate) fn notify_sync(&self) {
-        self.inner.notify.notify_one();
-    }
-
-    /// 手机发来的文本写入电脑剪贴板；由 sync 层提供的 sink 完成实际操作。
+    /// 同步循环按实际写入顺序发布剪贴板，此处只等待写入回执。
     pub(crate) async fn deliver_to_pc(&self, text: String) -> Result<(), String> {
         (self.inner.sink)(text).await
     }
 
     pub(crate) fn mark_stopped(&self) {
-        self.inner.running.store(false, Ordering::Release);
+        if !self.inner.running.swap(false, Ordering::AcqRel) {
+            return;
+        }
+        self.inner.shutdown_tx.send_replace(true);
+        // 等待正在提交的名单；关闭后旧连接的收尾不能再覆盖下一实例的撤销结果。
+        let mut phones = lock(&self.inner.phones);
+        if !phones.pending_revokes.is_empty() {
+            if let Err(error) = self.persist_phones(&mut phones) {
+                crate::log_error!(
+                    "[wetype-paste] 退出时仍无法保存手机撤销结果，重启可能恢复授权: {error}"
+                );
+            }
+        }
     }
 
-    // ── 加入令牌与 BridgeInfo ────────────────────────────────────────────
-
+    /// 后台日志和普通状态查询只返回基础地址，不签发也不暴露加入凭证。
     pub(crate) fn info(&self) -> BridgeInfo {
-        let mut info = read(&self.inner.info).clone();
-        info.token_expires_in = self.join_seconds_left();
+        self.inner.info.clone()
+    }
+
+    fn join_info(&self, rotate: bool) -> BridgeInfo {
+        let mut info = self.info();
+        let mut join = lock(&self.inner.join);
+        if !self.is_running() {
+            return info;
+        }
+        let mut now = Instant::now();
+        if rotate || join.as_ref().is_none_or(|token| token.expires_at <= now) {
+            let token = random_hex(16);
+            let qr = render_qr(&format!("{}join#token={token}", info.url));
+            now = Instant::now();
+            *join = Some(JoinToken {
+                token,
+                qr,
+                expires_at: now + self.inner.join_ttl,
+            });
+        }
+        let current = join.as_ref().expect("已签发加入令牌");
+        let left = current.expires_at.saturating_duration_since(now);
+        info.token_expires_in = left.as_secs() + u64::from(left.subsec_nanos() != 0);
+        info.join_url = format!("{}join#token={}", info.url, current.token);
+        info.qr.clone_from(&current.qr);
         info
     }
 
-    fn join_seconds_left(&self) -> u64 {
-        let join = lock(&self.inner.join);
-        let Some(current) = join.as_ref() else {
-            return 0;
-        };
-        let left = current.expires_at.saturating_duration_since(Instant::now());
-        let secs = left.as_secs();
-        // 向上取整：刚生成时显示完整的 300 秒。
-        if left.subsec_nanos() > 0 {
-            secs.saturating_add(1)
-        } else {
-            secs
-        }
-    }
-
-    pub(crate) fn issue_join_token(&self) -> BridgeInfo {
-        let token = random_hex(16);
-        let join_url = format!("{}join?token={}", self.inner.base_url, token);
-        let qr = render_qr(&join_url);
-        {
-            let mut join = lock(&self.inner.join);
-            *join = Some(JoinToken {
-                token,
-                expires_at: Instant::now() + self.inner.join_ttl,
-            });
-        }
-        {
-            let mut info = write(&self.inner.info);
-            info.join_url = join_url;
-            info.qr = qr;
-        }
-        self.info()
-    }
-
     pub(crate) fn rotate_token(&self) -> BridgeInfo {
-        self.issue_join_token()
+        self.join_info(true)
     }
 
     // ── 手机管理 ────────────────────────────────────────────────────────
 
-    /// 一次性令牌兑换：无论成功与否都会消耗当前一次性令牌；成功后返回新手机记录与长期令牌明文。
     pub(crate) fn try_join(
         &self,
         token: &str,
         name: Option<&str>,
         ua: &str,
     ) -> Result<(PhoneRecord, String), JoinError> {
-        {
-            let mut join = lock(&self.inner.join);
-            let Some(current) = join.as_ref() else {
-                return Err(JoinError::Invalid);
-            };
-            let matched = !token.is_empty() && ct_eq(current.token.as_bytes(), token.as_bytes());
-            let expired = Instant::now() >= current.expires_at;
-            // 一次性令牌：任何一次兑换尝试后立即作废，防止暴力尝试。
-            *join = None;
-            if !matched {
-                return Err(JoinError::Invalid);
-            }
-            if expired {
-                return Err(JoinError::Expired);
-            }
+        // 包括输错在内的每次尝试都消耗令牌。仅显式 phone 命令重新签发。
+        let Some(current) = lock(&self.inner.join).take() else {
+            return Err(JoinError::Invalid);
+        };
+        if !self.is_running() || !ct_eq(current.token.as_bytes(), token.as_bytes()) {
+            return Err(JoinError::Invalid);
+        }
+        if Instant::now() >= current.expires_at {
+            return Err(JoinError::Expired);
         }
 
         let now = now_ms();
         let mut phones = lock(&self.inner.phones);
-        // 上限 32 台：已满时直接拒绝新加入（不淘汰已有手机，避免静默踢掉用户设备）。
-        if phones.len() >= MAX_PHONES {
+        if !self.is_running() {
+            return Err(JoinError::Invalid);
+        }
+        if phones.records.len() >= MAX_PHONES {
             return Err(JoinError::TooMany);
         }
         let id = loop {
             let candidate = format!("p_{}", random_hex(4));
-            if !phones.iter().any(|p| p.id == candidate) {
+            if !phones.records.iter().any(|p| p.id == candidate)
+                && !phones.pending_revokes.contains(&candidate)
+            {
                 break candidate;
             }
         };
@@ -252,95 +227,125 @@ impl Shared {
             joined_at: now,
             last_seen: now,
         };
-        phones.push(record.clone());
-        if let Err(error) = self.persist_phones(&phones) {
-            phones.pop();
+        phones.records.push(record.clone());
+        if let Err(error) = self.persist_phones(&mut phones) {
+            phones.records.pop();
             return Err(JoinError::Internal(error.to_string()));
         }
         drop(phones);
-        self.notify_sync();
+        if let Refresh::Notify(notify) = &self.inner.refresh {
+            notify.notify_one();
+        }
         Ok((record, raw_token))
     }
 
     pub(crate) fn find_phone_by_token(&self, token: &str) -> Option<PhoneRecord> {
-        if token.is_empty() || token.len() > 256 {
+        if token.is_empty() || token.len() > 256 || !self.is_running() {
             return None;
         }
         let hash = sha256_hex(token.as_bytes());
-        let phones = lock(&self.inner.phones);
-        phones
+        lock(&self.inner.phones)
+            .records
             .iter()
             .find(|p| ct_eq(p.token_hash.as_bytes(), hash.as_bytes()))
             .cloned()
     }
 
     pub(crate) fn phone_exists(&self, id: &str) -> bool {
-        lock(&self.inner.phones).iter().any(|p| p.id == id)
+        self.is_running() && lock(&self.inner.phones).records.iter().any(|p| p.id == id)
     }
 
-    pub(crate) fn revoke(&self, id: &str) -> bool {
-        let removed = {
-            let mut phones = lock(&self.inner.phones);
-            let Some(pos) = phones.iter().position(|p| p.id == id) else {
-                return false;
-            };
-            let removed = phones.remove(pos);
-            if let Err(error) = self.persist_phones(&phones) {
-                crate::log_error!("[wetype-paste] 保存手机列表失败: {error}");
-            }
-            removed
-        };
-        lock(&self.inner.online).remove(&removed.id);
-        let _ = self.inner.events.send(Event::Revoke(removed.id));
-        true
-    }
-
-    pub(crate) fn mark_online(&self, phone_id: &str) -> Option<u64> {
-        let now = now_ms();
-        {
-            let mut phones = lock(&self.inner.phones);
-            let record = phones.iter_mut().find(|p| p.id == phone_id)?;
-            record.last_seen = now;
-            if let Err(error) = self.persist_phones(&phones) {
-                crate::log_error!("[wetype-paste] 保存手机列表失败: {error}");
-            }
-        }
-        let conn_id = self.inner.next_conn_id.fetch_add(1, Ordering::Relaxed);
-        lock(&self.inner.online)
-            .entry(phone_id.to_owned())
-            .or_default()
-            .insert(conn_id);
-        Some(conn_id)
-    }
-
-    pub(crate) fn mark_offline(&self, phone_id: &str, conn_id: u64) {
-        {
-            let mut online = lock(&self.inner.online);
-            if let Some(conns) = online.get_mut(phone_id) {
-                conns.remove(&conn_id);
-                if conns.is_empty() {
-                    online.remove(phone_id);
-                }
-            }
-        }
-        let now = now_ms();
+    pub(crate) fn revoke(&self, id: &str) -> anyhow::Result<bool> {
         let mut phones = lock(&self.inner.phones);
-        if let Some(record) = phones.iter_mut().find(|p| p.id == phone_id) {
-            record.last_seen = now;
-            if let Err(error) = self.persist_phones(&phones) {
+        anyhow::ensure!(self.is_running(), "手机桥接已停止");
+        if let Some(pos) = phones.records.iter().position(|p| p.id == id) {
+            phones.records.remove(pos);
+            if let Some(signal) = phones.online.remove(id) {
+                signal.send_replace(true);
+            }
+            phones.pending_revokes.insert(id.to_owned());
+        } else if !phones.pending_revokes.contains(id) {
+            return Ok(false);
+        }
+        if let Err(error) = self.persist_phones(&mut phones) {
+            self.inner.retry_revoke.notify_one();
+            return Err(error).context(
+                "已断开该手机，但未能持久保存撤销结果。服务会自动重试，保存成功前重启可能恢复授权",
+            );
+        }
+        Ok(true)
+    }
+
+    /// 每个桥接实例只运行一个重试循环，始终写入锁内最新的名单。
+    pub(crate) async fn retry_revocations(&self) {
+        loop {
+            self.inner.retry_revoke.notified().await;
+            let mut delay = Duration::from_secs(1);
+            loop {
+                tokio::time::sleep(delay).await;
+                let shared = self.clone();
+                let retry = tokio::task::spawn_blocking(move || {
+                    let mut phones = lock(&shared.inner.phones);
+                    shared.is_running()
+                        && !phones.pending_revokes.is_empty()
+                        && shared.persist_phones(&mut phones).is_err()
+                })
+                .await;
+                if matches!(retry, Ok(false)) {
+                    break;
+                }
+                delay = (delay * 2).min(Duration::from_secs(60));
+            }
+        }
+    }
+
+    pub(crate) fn mark_online(&self, phone: &PhoneRecord) -> Option<watch::Receiver<bool>> {
+        let mut phones = lock(&self.inner.phones);
+        if !self.is_running() {
+            return None;
+        }
+        // 令牌查找与登记之间可能发生撤销。登记和订阅必须一起完成。
+        let record = phones
+            .records
+            .iter_mut()
+            .find(|p| p.id == phone.id && p.token_hash == phone.token_hash)?;
+        record.last_seen = now_ms();
+        let revoked = phones
+            .online
+            .entry(phone.id.clone())
+            .or_insert_with(|| watch::channel(false).0)
+            .subscribe();
+        if let Err(error) = self.persist_phones(&mut phones) {
+            crate::log_error!("[wetype-paste] 保存手机列表失败: {error}");
+        }
+        Some(revoked)
+    }
+
+    pub(crate) fn mark_offline(&self, phone_id: &str, session: watch::Receiver<bool>) {
+        let mut phones = lock(&self.inner.phones);
+        drop(session);
+        if !self.is_running() {
+            return;
+        }
+        if phones
+            .online
+            .get(phone_id)
+            .is_some_and(|tx| tx.receiver_count() == 0)
+        {
+            phones.online.remove(phone_id);
+        }
+        if let Some(record) = phones.records.iter_mut().find(|p| p.id == phone_id) {
+            record.last_seen = now_ms();
+            if let Err(error) = self.persist_phones(&mut phones) {
                 crate::log_error!("[wetype-paste] 保存手机列表失败: {error}");
             }
         }
     }
 
     pub(crate) fn snapshot(&self, running: bool) -> BridgeSnapshot {
-        let info = self.info();
-        let online_ids: std::collections::HashSet<String> = lock(&self.inner.online)
-            .iter()
-            .filter(|(_, conns)| !conns.is_empty())
-            .map(|(id, _)| id.clone())
-            .collect();
-        let phones = lock(&self.inner.phones)
+        let phones = lock(&self.inner.phones);
+        let views = phones
+            .records
             .iter()
             .map(|p| PhoneView {
                 id: p.id.clone(),
@@ -348,79 +353,102 @@ impl Shared {
                 ua: p.ua.clone(),
                 joined_at: p.joined_at,
                 last_seen: p.last_seen,
-                online: online_ids.contains(&p.id),
+                online: phones
+                    .online
+                    .get(&p.id)
+                    .is_some_and(|tx| tx.receiver_count() > 0),
             })
             .collect();
         BridgeSnapshot {
             running,
-            url: info.url,
-            join_url: info.join_url,
-            qr: info.qr,
-            tls: info.tls,
-            phones,
+            url: self.inner.info.url.clone(),
+            join_url: String::new(),
+            qr: String::new(),
+            tls: self.inner.info.tls,
+            token_expires_in: 0,
+            phones: views,
         }
     }
 
-    fn persist_phones(&self, phones: &[PhoneRecord]) -> std::io::Result<()> {
-        let raw = serde_json::to_vec_pretty(phones)
-            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
-        write_private(&self.inner.phones_path, &raw)
+    pub(crate) fn join_snapshot(&self) -> BridgeSnapshot {
+        let mut snapshot = self.snapshot(self.is_running());
+        let info = self.join_info(false);
+        snapshot.join_url = info.join_url;
+        snapshot.qr = info.qr;
+        snapshot.token_expires_in = info.token_expires_in;
+        snapshot
+    }
+
+    fn persist_phones(&self, phones: &mut Phones) -> std::io::Result<()> {
+        let raw = serde_json::to_vec_pretty(&phones.records)?;
+        write_private(&self.inner.phones_path, &raw)?;
+        phones.pending_revokes.clear();
+        Ok(())
     }
 
     // ── 剪贴板广播 ──────────────────────────────────────────────────────
 
-    pub(crate) fn subscribe_events(&self) -> broadcast::Receiver<Event> {
-        self.inner.events.subscribe()
+    /// 连接时先复核两次轮询之间的变化。读取失败时，桌面端先清空缓存再应答。
+    pub(crate) async fn refresh_before_replay(&self) -> bool {
+        let Refresh::BeforeReplay(requests) = &self.inner.refresh else {
+            return true;
+        };
+        let (done, wait) = tokio::sync::oneshot::channel();
+        requests.send(done).await.is_ok() && wait.await.is_ok()
     }
 
-    /// 更新最新 PC 剪贴板缓存并广播给所有在线手机；同步上下文调用，不阻塞。
+    pub(crate) fn has_subscribers(&self) -> bool {
+        self.inner.clip.receiver_count() != 0
+    }
+
+    /// 缓存即当前状态。慢连接也只读最新值，清空后无法再从积压队列取出旧文本。
+    pub(crate) fn subscribe_clip(&self) -> watch::Receiver<Option<Arc<CachedClip>>> {
+        self.inner.clip.subscribe()
+    }
+
+    pub(crate) fn clear_pc_clipboard(&self) {
+        self.inner
+            .clip
+            .send_if_modified(|clip| clip.take().is_some());
+    }
+
     pub(crate) fn push_pc_clipboard(&self, text: &str) {
+        self.publish_clip(text, "pc");
+    }
+
+    pub(crate) fn push_phone_clipboard(&self, text: &str) {
+        self.publish_clip(text, "phone");
+    }
+
+    fn publish_clip(&self, text: &str, origin: &'static str) {
         if text.is_empty() || text.len() > MAX_TEXT_BYTES {
+            self.clear_pc_clipboard();
             return;
         }
-        let mut cache = lock(&self.inner.clip);
-        if let Some(last) = cache.as_ref() {
-            if last.text == text {
-                return;
+        self.inner.clip.send_if_modified(|clip| {
+            // 本地回读不应把手机消息改标为电脑；显式手机写入则更新来源。
+            if clip
+                .as_ref()
+                .is_some_and(|last| last.text == text && (origin == "pc" || last.origin == origin))
+            {
+                return false;
             }
-        }
-        let ts = now_ms();
-        *cache = Some(CachedClip {
-            text: text.to_owned(),
-            ts,
+            let id = self.inner.next_clip_id.fetch_add(1, Ordering::Relaxed);
+            let payload = serde_json::json!({
+                "type": "clip",
+                "id": format!("c_{id}"),
+                "text": text,
+                "ts": now_ms(),
+                "origin": origin,
+            })
+            .to_string();
+            *clip = Some(Arc::new(CachedClip {
+                text: text.to_owned(),
+                origin,
+                payload,
+            }));
+            true
         });
-        let payload = self.build_clip_payload(text, ts, "pc");
-        let _ = self.inner.events.send(Event::Clip(Arc::from(payload)));
-    }
-
-    /// 手机发送成功：向所有在线手机广播 origin 为 phone 的 clip。
-    pub(crate) fn broadcast_phone_clip(&self, text: &str) {
-        let payload = self.build_clip_payload(text, now_ms(), "phone");
-        let _ = self.inner.events.send(Event::Clip(Arc::from(payload)));
-    }
-
-    pub(crate) fn latest_pc_clip(&self) -> Option<CachedClip> {
-        lock(&self.inner.clip).clone()
-    }
-
-    /// 为缓存中的 PC 剪贴板生成一条新的 clip 消息（新加入的手机也会收到）。
-    pub(crate) fn cached_clip_payload(&self, clip: &CachedClip) -> String {
-        self.build_clip_payload(&clip.text, clip.ts, "pc")
-    }
-
-    fn build_clip_payload(&self, text: &str, ts: u64, origin: &str) -> String {
-        let id = format!(
-            "c_{}",
-            self.inner.next_clip_id.fetch_add(1, Ordering::Relaxed)
-        );
-        serde_json::json!({
-            "type": "clip",
-            "id": id,
-            "text": text,
-            "ts": ts,
-            "origin": origin,
-        })
-        .to_string()
     }
 
     // ── 生命周期 ────────────────────────────────────────────────────────
@@ -429,27 +457,25 @@ impl Shared {
         self.inner.shutdown_tx.subscribe()
     }
 
-    pub(crate) fn shutdown(&self) {
-        if !self.inner.running.swap(false, Ordering::AcqRel) {
-            return;
-        }
-        let _ = self.inner.shutdown_tx.send(true);
-        if let Some(task) = lock(&self.inner.server_task).take() {
-            task.abort();
-        }
+    pub(crate) fn shutdown(&self) -> Option<JoinHandle<()>> {
+        self.mark_stopped();
+        let task = lock(&self.inner.server_task).take()?;
+        task.abort();
+        Some(task)
     }
 
     #[cfg(test)]
     pub(crate) fn debug_cached_clip(&self) -> Option<String> {
-        lock(&self.inner.clip).as_ref().map(|c| c.text.clone())
+        self.inner.clip.borrow().as_ref().map(|c| c.text.clone())
     }
 }
 
-fn load_phones(path: &Path) -> Vec<PhoneRecord> {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|raw| serde_json::from_str(&raw).ok())
-        .unwrap_or_default()
+fn load_phones(path: &Path) -> anyhow::Result<Vec<PhoneRecord>> {
+    match std::fs::read(path) {
+        Ok(raw) => Ok(serde_json::from_slice(&raw)?),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(error.into()),
+    }
 }
 
 fn normalize_phone_name(name: Option<&str>) -> String {

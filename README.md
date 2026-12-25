@@ -1,14 +1,12 @@
 # WeType Paste
 
-把电脑和手机变成一对剪贴板：在电脑上 `Ctrl+C`，拿起手机就能粘贴；在手机上复制一段话，回到电脑也能直接粘贴。
+在电脑上复制一张截图，到手机的聊天窗口直接粘贴。再在手机上复制一段文字，回到电脑也能粘贴。
 
-电脑端支持 **Windows、macOS、Linux**，手机端支持 **Android**。不需要双方都安装微信输入法：可以电脑配合 Android 应用使用，也可以只用电脑 + 手机浏览器，在同一 Wi-Fi 下收发剪贴板文字。多个设备彼此可以形成一个设备组，设备组之间共享剪贴板，一个设备复制，其余设备都能直接粘贴
+**设备组支持纯文字和单张图片**。Windows、macOS、Linux 和 Android 设备可以加入同一组，不必安装微信输入法。只想临时收发文字，也可以用手机浏览器连接电脑上的局域网网页。
 
 ![四种设备、两种连接方式总览](assets/overview.svg)
 
-> **它只同步文字。** 图片、文件、富文本格式不会传过去。
->
-> 请只在自己的设备或信任的设备间使用。剪贴板里可能临时出现密码、验证码、地址等私密内容，配对前先确认对方设备是你的。
+> 请只配对可信设备。组内所有设备都可能收到你复制的截图、密码、验证码等私密内容。复制敏感信息前请先暂停同步。
 
 ---
 
@@ -16,10 +14,10 @@
 
 | 方式 | 你需要什么 | 怎么连 | 适合谁 |
 | --- | --- | --- | --- |
-| **模式 A：设备组配对** | 电脑装 `wetype-paste`；手机装 Android 应用，**或**手机用微信输入法（二选一即可） | 输入 6 位配对码，之后自动双向同步 | 想长期使用、希望离开家也能同步（两端都需要联网） |
+| **模式 A：设备组配对** | 电脑装 `wetype-paste`；手机装 Android 应用，**或**手机用微信输入法（二选一即可） | 输入 6 位配对码，之后自动同步文字和图片 | 想长期使用、希望离开家也能同步（两端都需要联网） |
 | **模式 B：手机网页桥接** | 只装电脑端；手机用自带浏览器 | 手机扫二维码打开电脑开的网页，同一 Wi-Fi 下收发文字 | 不想在手机装应用、不想弄 LSPosed，或临时用一下 |
 
-两种方式可以同时开着，互不冲突。
+两种方式可同时开启。电脑上新复制的文字会发给两边，**图片只发给设备组**。网页发来的文字只写入电脑剪贴板并通知其他已授权网页，设备组发来的内容也不会自动转发到网页。手动重新复制或用 `--send-current` 发送当前内容时，请先核对剪贴板。
 
 按你的情况这样选：
 
@@ -27,7 +25,7 @@
 - **电脑装本项目，手机用微信输入法**：用模式 A，和微信输入法的跨设备剪贴板互通。
 - **电脑用微信输入法，手机用 Android 应用**：同样用模式 A。
 - **不想装 Android 应用，或手机不是 Android**：用模式 B，手机浏览器打开局域网网页即可。
-- **Android 手机愿意折腾、想锁屏后也自动同步**：Android 应用 + 模式 A；应用需要 LSPosed。只想简单用，优先模式 B。
+- **Android 手机需要后台同步**：选择 Android 应用和模式 A，需要 LSPosed。重启后自动启动，首次解锁后，熄屏和锁屏时也能收发文字和图片。
 
 ---
 
@@ -51,8 +49,8 @@
 
 - Windows：Windows 10/11，64 位。
 - macOS：Intel 或 Apple Silicon。
-- Linux：64 位或 ARM64，图形桌面环境（X11 或 Wayland）；命令行的剪贴板读写需要 `wl-clipboard`（Wayland）或 `xclip` / `xsel`（X11）。
-- Android 应用：Android 10 及以上、ARM 手机（近年的 64 位手机用 `...-android-arm64-v8a.apk`，不确定或 32 位老设备用 `...-android-universal.apk`），且安装了可用的 [LSPosed](https://github.com/LSPosed/LSPosed)。应用目前使用调试签名，适合自用与测试。
+- Linux：64 位或 ARM64，图形桌面环境（X11 或 Wayland）；命令行的剪贴板读写需要 `wl-clipboard`（Wayland）或 `xclip`（X11）。
+- Android 应用：Android 10 及以上、ARM 手机（近年的 64 位手机用 `...-android-arm64-v8a.apk`，不确定或 32 位老设备用 `...-android-universal.apk`），且安装了可用的 [LSPosed](https://github.com/LSPosed/LSPosed)。从旧版调试签名包迁移前，请先看[更新说明](#更新)。
 
 > 只使用模式 B 时，Android 手机不需要安装 APK、不需要 LSPosed，也不需要 root。
 
@@ -162,11 +160,13 @@ wetype-paste sync-now
 - **配对码约 60 秒内有效**。超时了就在同一端重新生成。
 - **同一时间只生成一个配对码**。输错了或过期了，重新生成即可。
 - 和微信输入法互通时，手机和电脑的微信输入法需要处于登录且开启跨设备剪贴板功能的状态；本项目不要求注册或登录微信账号。
-- 配对需要两端都能联网。模式 A 的文字会经过微信输入法所对应的服务；如果介意云端传输，改用模式 B。
+- 模式 A 需要联网，文字和图片都会经过微信输入法对应的服务，图片会上传到云端对象存储。如果只接受局域网传输，可以用模式 B 收发文字。
 
 ### 方式 B：手机浏览器网页桥接（不装 App）
 
-手机和电脑连**同一个 Wi-Fi / 局域网**，电脑端保持运行。然后：
+手机和电脑连**同一个 Wi-Fi / 局域网**，电脑端保持运行。即使设备组暂时离线，网页桥接也能工作。
+
+如果只用局域网且不想连接设备组服务，先停止同一身份下的后台服务，再在前台运行 `wetype-paste run --lan-only`。保持此终端打开，在另一个终端执行下面的命令。该选项只对本次运行有效。
 
 ![模式 B 网页桥接](assets/web-bridge.svg)
 
@@ -190,26 +190,34 @@ wetype-paste phone       # 查看当前网页链接和二维码
 wetype-paste phones      # 查看已经加入的手机
 wetype-paste phones revoke <ID>  # 让某台手机的访问失效
 wetype-paste phone --rotate-token # 生成新的加入链接（旧链接作废）
+wetype-paste phone --stop # 停止网页桥接，关闭下次自动启动，保留已授权手机
 ```
 
 小提示：
 
-- 一次性加入链接约 5 分钟有效；已经加入的手机之后可以直接打开地址使用。
+- 一次性加入链接最多有效 5 分钟。链接已使用或过期时，再执行 `wetype-paste phone` 会生成新链接。已经加入的手机可以直接打开原网页地址。请勿分享链接、二维码或 `phone --json` 的输出。
 - 如果手机打不开，先确认手机和电脑在同一个 Wi-Fi，且没有开启“访客网络 / AP 隔离”；再看电脑防火墙是否允许 TCP `17321`（Windows 安装脚本会自动尝试添加）。
-- 默认使用自签 HTTPS，仅适合局域网。不要把这个端口映射到公网。调试时可以用 `wetype-paste phone --no-tls`，但此时是明文 HTTP，不要在不信任的网络环境使用。
-- 默认端口 `17321` 被占用时，可以编辑状态目录里的 `bridge.json` 修改监听端口（先 `wetype-paste stop`，改完 `wetype-paste restart`）；手机链接里的端口也会随之变化。
+- 默认使用自签 HTTPS。不要把端口映射到公网。仅在隔离环境调试时使用 `wetype-paste phone --no-tls`，此时凭证和文字均为明文，重启后恢复 HTTPS。
+- 修改协议、监听地址或端口前，先用 `wetype-paste phone --stop` 停止桥接，再运行 `wetype-paste phone --port 17322` 等命令。地址、端口会保存。浏览器按协议、地址和端口保存凭证，变更后可能需要重新扫码。
+- 吊销授权后，该手机会立即断开。若提示未能保存，服务会自动重试。请先排除磁盘或权限问题并确认撤销已保存，再重启服务，以免旧授权恢复。
 
 ---
 
 ## 5. 日常使用
 
-配对或加入后基本不需要再操作：
+### 在设备组里复制图片和文字
 
-1. 在电脑复制一段文字；
-2. 手机上打开任意输入框粘贴；
-3. 手机上复制一段文字，回到电脑直接粘贴。
+以六台设备为例，先让各端使用支持图片同步的版本，联网并开启同步。可以在电脑上运行 `wetype-paste devices`，确认六台设备都在同一组。
 
-Android 应用可以保持后台运行；如果锁屏一段时间后不工作了，到系统设置里把“WeType Paste”的电池策略设为“不限制”，并允许后台运行。后台常驻时通知栏会显示一条“剪贴板同步”通知，这是正常现象。
+1. 在设备 A 截图并选“复制”，或在浏览器里对一张图片选“复制图片”。
+2. 等待几秒，在其余五台设备上打开支持粘贴图片的聊天窗口、文档或图片编辑器，按 `Ctrl+V`（macOS 用 `⌘V`），手机上长按选择“粘贴”。无需逐台发送或另存图片。
+3. 在任一设备上复制一段文字，其他设备随后就能粘贴这段文字。
+
+设备组只同步最新一条内容。图片上传期间，如果检测到本机或组内其他设备复制了更新的内容，就会跳过旧图片的发布。需要先后粘贴图片和文字时，先粘贴图片，再复制文字。
+
+**Android 重启后不需要再点“开始同步”。** 开机时服务会读取已保存的开关，首次解锁后才能读取配对凭据并连接设备组。此后熄屏、锁屏仍会收发文字和图片，其他设备复制的内容也可能覆盖手机剪贴板。手机上标为敏感的内容仍会跳过。
+
+点 **停止同步** 会同时关闭开机自启，再次打开应用、升级或重启都保持关闭。点 **开始同步** 可重新开启。常驻通知表示服务正在运行，实际连接和配对状态请在应用中查看。
 
 ### 常用命令速查
 
@@ -224,7 +232,7 @@ Android 应用可以保持后台运行；如果锁屏一段时间后不工作了
 | `wetype-paste phone` | 查看模式 B 的手机网页链接与二维码 |
 | `wetype-paste phones` | 查看加入网页桥接的手机；`phones revoke <ID>` 可吊销 |
 | `wetype-paste logs` | 显示后台日志文件的位置 |
-| `wetype-paste restart` / `stop` | 重启或停止后台服务 |
+| `wetype-paste restart` / `stop` | 重启默认注册服务或停止选中实例。自定义目录请用同一 `--state DIR` 分别执行 `stop` 和 `run` |
 | `wetype-paste version` | 查看版本 |
 
 更多选项可以用 `wetype-paste --help` 查看。常用的小调整：
@@ -234,8 +242,9 @@ Android 应用可以保持后台运行；如果锁屏一段时间后不工作了
 | 换了网络，想换一个设备显示名称 | 在首次配对前运行 `wetype-paste --name "我的电脑" ...`，名称只在首次创建身份时生效 |
 | 修改轮询速度 | `wetype-paste run --interval 400 --poll-interval 1` 前台运行测试；后台参数修改请编辑自启动配置 |
 | 启动时把当前剪贴板也发出去 | 前台运行：`wetype-paste run --send-current` |
-| 完全不想开手机网页桥接 | 安装时加 `--no-bridge`；或从自启动服务参数里去掉桥接 |
-| 只想临时试一下，不注册自启动 | `bash install.sh --no-start`（Windows：`install.ps1 -NoStart`），之后手动运行 `wetype-paste run` |
+| 完全不想开手机网页桥接 | 执行 `wetype-paste phone --stop`，或在 `run` 中使用 `--no-bridge` 禁止开启。macOS 和 Linux 安装脚本也接受 `--no-bridge` |
+| 只想临时试一下，不注册自启动 | 在解压目录直接运行 `./wetype-paste run` 或 Windows 下的 `.\wetype-paste.exe run` |
+| 注册登录自启，但这次先不启动 | `bash install.sh --no-start` 或 Windows 下的 `.\install.ps1 -NoStart` |
 
 ---
 
@@ -249,9 +258,13 @@ Android 应用可以保持后台运行；如果锁屏一段时间后不工作了
 | 身份、配对、日志等状态 | `%LOCALAPPDATA%\wetype-paste` | `~/.local/state/wetype-paste` | `~/Library/Application Support/wetype-paste` |
 | 开机自启 | 注册表 `HKCU\...\Run` | systemd 用户服务 | LaunchAgent |
 
-Android 应用的身份和配对信息保存在 App 自己的私有存储里，系统备份或卸载数据请自行留意。
+电脑端接收图片时，会先把图片写入状态目录下的 `cache/`，确认处理后清理。Android 应用的身份和配对信息保存在应用私有存储里。为让目标应用能读取剪贴板里的图片，Android 还会在应用缓存中保留最近收到的两张图片。清除应用缓存可能导致当前图片无法粘贴。
 
 ### 更新
+
+**Android 签名迁移**　旧版 v0.4.1 的调试签名与正式签名不同，Android 无法直接覆盖安装。先确认仍能在其他设备上管理设备组，移除旧手机身份并记录需要恢复的设置。卸载会清除应用本地数据。确认可以重新配对后，再卸载旧应用、安装正式包，重新启用 LSPosed 模块并配对。此后同包名且沿用相同签名的新版可以覆盖安装。
+
+**电脑端**
 
 1. 下载新版本压缩包并解压。
 2. 重新运行 `install.ps1` / `bash install.sh`。
@@ -262,7 +275,7 @@ Android 应用的身份和配对信息保存在 App 自己的私有存储里，�
 - **Windows**：解压目录里执行 `powershell -ExecutionPolicy Bypass -File .\uninstall.ps1`。
 - **macOS / Linux**：解压目录里执行 `bash uninstall.sh`。
 
-默认只移除程序和自启动，保留状态目录。请看清脚本提示，再决定是否加 `--purge` 等参数清理状态和日志。Android 在系统里正常卸载应用即可。
+脚本默认停止服务、移除登录自启，保留程序和状态。加 `--remove-bin`（Windows 用 `-RemoveBin`）可删除两个可执行文件。加 `--purge`（Windows 用 `-Purge`）会删除已知的身份、授权、缓存和日志文件，需要重新配对。两个选项可以同时使用。请事先确认 `WETYPE_PASTE_STATE` 指向的目录。自定义目录缺少可识别的身份文件或锁文件时，脚本会拒绝清理。Android 在系统里正常卸载即可。
 
 ---
 
@@ -274,8 +287,17 @@ Android 应用的身份和配对信息保存在 App 自己的私有存储里，�
 **一定要 LSPosed 吗？**  
 只有 Android 应用走模式 A 需要。LSPosed 用来让应用在后台读取系统剪贴板，安装步骤见下节。不装 LSPosed 也能用模式 B。
 
-**能同步图片、文件或带格式的 Word 内容吗？**  
-不能，只同步纯文本。单条文本在 Android 端最大 `256 KiB`；超长内容请拆开或改用文件传输工具。
+**设备组支持哪些格式？大小有限制吗？**
+
+- **图片**建议用 PNG 截图。Windows 可读 PNG 和常见剪贴板位图（DIB）。macOS、Linux 和 Android 可读 PNG、JPEG、WebP、BMP、GIF，macOS 和 Linux 还可读 TIFF。电脑端统一转换为 PNG，动图可能只保留一帧。
+- 单张图片传输上限为 `16 MiB`，每边不超过 `16,384` 像素，总像素不超过 `33,554,432`。转换成 PNG 后也要满足大小限制，服务端还可能有更低的上传上限。
+- **纯文字**按 UTF-8 字节数计算，电脑端每条最多 `1 MiB`，Android 端最多 `256 KiB`。富文本排版和文件不随内容传输。
+
+**文字能同步，图片粘贴不出来怎么办？**
+
+1. 确认使用模式 A，并且收发端都支持图片同步。模式 B 的网页只收发文字。使用微信输入法时，图片互通还取决于对应客户端的支持情况。
+2. 先复制一张小截图，换到支持粘贴图片的编辑器试试。文件管理器的“复制文件”和浏览器的“复制图片地址”都可能只提供路径或链接。大图可以先裁剪再复制。
+3. 如果 Android 手机刚重启，请先解锁一次。来源应用必须允许读取图片，标为敏感的内容会被跳过。可在手机应用中查看最近的同步状态，电脑端用 `wetype-paste logs` 找到日志。
 
 **`wetype-paste: command not found` 怎么办？**  
 重开一个终端；确认 `~/.local/bin` 在 `PATH` 中（Windows 用新开的 PowerShell）。或者进入程序目录直接运行 `./wetype-paste`。
@@ -295,17 +317,20 @@ Android 应用的身份和配对信息保存在 App 自己的私有存储里，�
 **手机网页打不开？**  
 检查同 Wi-Fi、访客隔离、电脑防火墙和端口占用。自签证书提示要选择“继续访问”；如果换了 Wi-Fi，链接里的 IP 会变化，重新运行 `wetype-paste phone` 看新地址。
 
-**Android 手机锁屏后不自动同步了？**  
-允许应用后台运行、关闭电池优化；保持通知栏同步通知不被清理。部分厂商系统需要把应用加入“自启动/后台白名单”。
+**Android 重启后没恢复，或长时间锁屏后同步有延迟？**
+
+开机后先解锁一次。若应用显示“已关闭同步和开机自启”，点一次 **开始同步**。升级会沿用旧版保存的开关。若显示“同步启动失败”，请允许应用自启动和后台运行，再点 **重试启动**。被系统强行停止后，请重新打开应用。
+
+系统深度休眠或厂商省电策略可能延迟联网。需要及时同步时，可在系统设置中允许 WeType Paste 后台联网，并将电池用量设为“不受限制”。若手机只能接收、无法发送，请确认 LSPosed 作用域包含“系统框架”，修改后重启手机。
 
 **我担心隐私。**  
-模式 B 的文字只在电脑和手机浏览器之间经局域网传输（启用 HTTPS 时内容加密）；模式 A 通过微信输入法对应服务中转。无论哪种方式，剪贴板内容都应视为可能被同步到另一端，请勿在不受信任的设备上配对。
+模式 B 通过局域网传输，启用 HTTPS 时内容加密。模式 A 通过微信输入法对应服务中转。已授权的网页可以看到电脑当前可同步的文字。清空电脑剪贴板后，网页会在下一次检测时清屏，但已经复制到其他设备的内容无法远程收回。只希望通过局域网收发时使用 `run --lan-only`。
 
 ---
 
 ## 8. Android 应用怎么装、怎么启用
 
-面向准备使用模式 A 的 Android 用户。应用界面很简洁：启动同步 → 配对 → 看状态。
+面向准备使用模式 A 的 Android 用户。首次打开应用后，按提示配对即可。
 
 ![Android 应用界面示意](assets/android-app.svg)
 
@@ -318,16 +343,16 @@ Android 应用的身份和配对信息保存在 App 自己的私有存储里，�
 
 **打开应用**
 
-1. 打开 **WeType Paste**。首次启动按提示允许通知权限，让同步服务可以在后台保持运行。
-2. 点 **开始同步**。状态显示“同步服务运行中 / 等待配对”后，就可以按“方式 A”和电脑配对。
-3. 配对好后回到应用能看到已配对状态；之后正常复制粘贴即可。
+1. 打开 **WeType Paste**，按提示允许通知，以便查看服务状态。全新安装首次打开会自动启动同步。升级安装会保留原开关，若已关闭，请点 **开始同步**。
+2. 看到“尚未配对”后，按“方式 A”和电脑配对。已经配对的设备无需再次配对。
+3. 看到“已配对 · 同步中”后，可以直接复制粘贴。下次开机只需正常解锁一次。
 
 **系统要求与说明**
 
 - Android 10 及以上、ARM 手机；64 位手机用 `arm64-v8a` 包，32 位或不确定时用 `universal` 包（同时包含 `arm64-v8a` 与 `armeabi-v7a` 原生库）。
-- 必须能使用 LSPosed（通常需要解锁 Bootloader / root，具体刷机步骤不在本项目范围）。
-- 只同步文本，单条最大 `256 KiB`。
-- 当前 APK 为项目自行构建的调试签名包，适合个人使用和测试。
+- 需要支持 libxposed API 101 的 LSPosed 环境。系统剪贴板的实现因系统版本和厂商而异，无法获取临时读取权限时会跳过图片。
+- 每次同步一段文字（最大 `256 KiB`）或一张图片（最大 `16 MiB`）。手机复制图片时，来源应用需要声明图片类型并提供可读取的 `content://` 地址。
+- 确认配对前核对设备名称。解除配对时选择一台设备并核对其 ID，确认后只对所选设备发出移除请求。
 - 不想装 LSPosed 时，直接用上面“方式 B：手机浏览器网页桥接”即可。
 
 ---
@@ -338,7 +363,7 @@ Android 应用的身份和配对信息保存在 App 自己的私有存储里，�
 
 - Rust `1.92.0`（仓库里有 `rust-toolchain.toml`）；
 - `protoc`（Protobuf 编译器）；
-- C 编译器与 OpenSSL 开发库（Linux 需要 `libssl-dev`、`pkg-config`；Windows 推荐 PowerShell 安装 Build Tools，并使用仓库的 `openssl-vendored` 特性）。
+- C 编译器与 OpenSSL 开发库（Linux 需要 `libssl-dev`、`pkg-config`；Windows 推荐 PowerShell 安装 Build Tools，并使用仓库的 `--features vendored-openssl` 构建选项）。
 
 常见 Linux（Ubuntu / Debian）依赖：
 
@@ -367,17 +392,26 @@ cargo run --bin wetype-paste -- status
 bash packaging/build-release.sh
 ```
 
-Android 端需要 Rust Android 目标、Android SDK（compileSdk/buildTools 36）、NDK `27.2.12479018` 和 JDK 17：
+Android 端需要 JDK 17、`protoc`、Android SDK 平台 36、Build Tools 36.0.0 和 NDK 27.2.12479018。构建脚本支持 Linux x86_64 和 macOS。用 `ANDROID_HOME` 或 `ANDROID_SDK_ROOT` 指定 SDK，也可以在 `android/local.properties` 设置 `sdk.dir`。若另装了 NDK，请设置 `ANDROID_NDK_HOME` 或 `ANDROID_NDK_ROOT`，它们优先于 SDK 下的 `ndk/27.2.12479018`。
 
 ```bash
 rustup target add aarch64-linux-android armv7-linux-androideabi
-# ANDROID_NDK_HOME 指向 NDK 目录，若安装在默认位置也可直接运行
-export ANDROID_NDK_HOME=/你的路径/android-ndk-r27c
+bash android/scripts/test-sync.sh
 bash android/scripts/build-rust-android.sh
-cd android && ./gradlew assembleRelease
+(cd android && ./gradlew :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease)
 ```
 
-产物在 `android/app/build/outputs/apk/release/` 目录下，包含 `app-arm64-v8a-release.apk`（64 位）、`app-armeabi-v7a-release.apk`（32 位）和 `app-universal-release.apk`（通用包）。Gradle 依赖和 Android 构建配置在 `android/` 下，CI 会自动执行桌面各平台、Android core 与 APK 的构建测试。
+`test-sync.sh` 用纯 Java 测试同步顺序和临时授权。`:app:testDebugUnitTest` 用 Robolectric 验证开机恢复、开关迁移、锁屏采集、图片解码和粘贴时的文件读取，首次运行需要下载测试依赖和 Android 运行库。
+
+在 `android/app/build/outputs/apk/` 下，`debug/` 提供可安装的开发包，`release/` 提供三种未签名包（ARM64、ARMv7 和通用包）。常规 CI 只用临时密钥测试签名，不持有正式密钥。
+
+#### Android 正式发布
+
+维护者应在仓库外妥善保管并备份同一份发布密钥库。首次发布前用 `keytool -list -v` 核对发布证书的 SHA-256 指纹，后续版本沿用已确认的指纹。请勿在每次构建时重新生成密钥或从本次 APK 自动更新预期指纹。
+
+- GitHub Actions 的 Secrets 需要配置 `ANDROID_KEYSTORE_BASE64`（密钥库文件的 Base64）、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS` 和 `ANDROID_KEY_PASSWORD`。在 Variables 中设置 `ANDROID_SIGNING_SHA256`，接受带冒号或不带冒号的十六进制指纹。
+- 本地签名时用 `ANDROID_KEYSTORE_PATH` 指向密钥库文件，导出上述两项密码、别名、指纹和 `ANDROID_HOME`，再执行 `bash android/scripts/sign-release.sh`。签名和验签全部通过后，三个 APK 才会写入 `signed/`。发布工作流只上传已验证的 ARM64 包和通用包。未配置密钥、使用调试证书或签名指纹不匹配会阻止发布。
+- 仅测试流程时，在生成未签名包后设置 `ANDROID_HOME`，执行 `bash android/scripts/test-sign-release.sh`。测试会自动清理临时密钥和签名包。
 
 仓库结构速览：
 

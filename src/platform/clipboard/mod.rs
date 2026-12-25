@@ -1,20 +1,23 @@
-//! Clipboard backend abstraction.
-//!
-//! `read_text` returns `Ok(None)` when the clipboard intentionally carries no
-//! synchronizable text (empty, image-only, or larger than 2 MiB). Transient
-//! failures are `Err`, so sync callers keep pending remote content instead of
-//! treating a failed read as an empty clipboard.
-//!
-//! Backends normalize line endings: Windows reads CRLF as LF and writes LF as
-//! CRLF. Linux and macOS pass text through unchanged.
-
+//! Clipboard backends distinguish an empty/unsupported selection (None) from
+//! transient read errors. Device-group images take priority over alternate text.
 use anyhow::Result;
+use std::sync::Arc;
+pub(crate) use wx_ime_sdk::MAX_IMAGE_BYTES;
 
 #[cfg(target_os = "linux")]
 use anyhow::bail;
-#[cfg(target_os = "windows")]
+#[cfg(any(windows, target_os = "macos"))]
 use anyhow::Context;
 
+#[cfg(target_os = "linux")]
+mod command;
+pub(crate) mod image;
+#[cfg(any(windows, target_os = "macos", test))]
+mod native_cache;
+#[cfg(all(test, not(windows)))]
+mod windows {
+    mod bitmap;
+}
 mod text;
 pub use text::{normalize_crlf_to_lf, normalize_lf_to_crlf};
 
@@ -82,7 +85,7 @@ impl Backend {
             #[cfg(windows)]
             Self::Windows => "windows (Win32 clipboard)",
             #[cfg(target_os = "macos")]
-            Self::MacOs => "macos (pbcopy/pbpaste)",
+            Self::MacOs => "macos (NSPasteboard)",
         }
     }
 }
@@ -95,44 +98,81 @@ fn which(binary: &str) -> bool {
     std::env::split_paths(&paths).any(|dir| dir.join(binary).is_file())
 }
 
-pub async fn read_text(backend: Backend) -> Result<Option<String>> {
-    #[cfg(target_os = "linux")]
-    {
-        match backend {
-            Backend::Wayland => linux::read_wayland_text().await,
-            Backend::X11 => linux::read_x11_text().await,
-        }
-    }
-    #[cfg(windows)]
-    {
-        let _ = backend;
-        tokio::task::spawn_blocking(windows::read_text)
-            .await
-            .context("剪贴板读取任务异常退出")?
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = backend;
-        macos::read_text().await
+/// Share encoded bytes between the baseline and the latest pending send.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Content {
+    Text(Arc<str>),
+    Image(Arc<[u8]>),
+}
+
+#[cfg(test)]
+impl From<&str> for Content {
+    fn from(value: &str) -> Self {
+        Self::Text(value.into())
     }
 }
 
-pub async fn write_text(backend: Backend, text: &str) -> Result<()> {
+impl From<String> for Content {
+    fn from(value: String) -> Self {
+        Self::Text(value.into())
+    }
+}
+
+impl Content {
+    pub(crate) fn text(&self) -> Option<&str> {
+        match self {
+            Self::Text(text) => Some(text),
+            Self::Image(_) => None,
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+use macos as native;
+#[cfg(windows)]
+use windows as native;
+
+pub(crate) async fn read(backend: Backend, images: bool) -> Result<Option<Content>> {
     #[cfg(target_os = "linux")]
     {
-        linux::write_text(backend, text).await
+        linux::read(backend, images).await
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         let _ = backend;
-        let text = text.to_string();
-        tokio::task::spawn_blocking(move || windows::write_text(&text))
+        tokio::task::spawn_blocking(move || native::read(images))
             .await
-            .context("剪贴板写入任务异常退出")?
+            .context("剪贴板读取任务异常退出")?
     }
-    #[cfg(target_os = "macos")]
+}
+
+pub(crate) async fn write(backend: Backend, content: &Content) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        match content {
+            Content::Text(text) => linux::write_text(backend, text).await,
+            Content::Image(png) => linux::write_image(backend, png).await,
+        }
+    }
+    #[cfg(any(windows, target_os = "macos"))]
     {
         let _ = backend;
-        macos::write_text(text).await
+        let content = content.clone();
+        tokio::task::spawn_blocking(move || match content {
+            Content::Text(text) => native::write_text(&text),
+            Content::Image(png) => native::write_image(&png),
+        })
+        .await
+        .context("剪贴板写入任务异常退出")?
     }
+}
+
+pub async fn read_text(backend: Backend) -> Result<Option<String>> {
+    Ok(read(backend, false)
+        .await?
+        .and_then(|c| c.text().map(str::to_owned)))
+}
+
+pub async fn write_text(backend: Backend, text: &str) -> Result<()> {
+    write(backend, &Content::Text(Arc::from(text))).await
 }

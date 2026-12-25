@@ -28,7 +28,6 @@
     sendClearTimer: 0,
     copyResetTimer: 0,
     manuallyClosed: false,
-    authFailed: false,
     joining: false,
     pendingSend: null,
     msgCounter: 0,
@@ -68,13 +67,13 @@
     if (raw.includes('://')) {
       try {
         const url = new URL(raw);
-        const token = url.searchParams.get('token');
+        const token = new URLSearchParams(url.hash.slice(1)).get('token');
         return token ? token.trim() : '';
       } catch (error) {
         // 不像合法 URL，继续按令牌/片段解析
       }
     }
-    const match = raw.match(/[?&]token=([^&#\s]+)/);
+    const match = raw.match(/[#&]token=([^&#\s]+)/);
     if (match) {
       try {
         return decodeURIComponent(match[1]).trim();
@@ -127,6 +126,10 @@
   }
 
   function resetClipView() {
+    if (state.copyResetTimer) {
+      clearTimeout(state.copyResetTimer);
+      state.copyResetTimer = 0;
+    }
     state.latestClip = '';
     state.lastClipId = '';
     els.clipText.textContent = '';
@@ -198,9 +201,9 @@
   function joinErrorMessage(status, code) {
     const messages = {
       invalid_token:
-        '加入链接无效或已被使用。请在电脑上重新执行 wetype-paste phone --rotate-token，再扫描新的二维码。',
+        '加入链接无效或已被使用。请在电脑上重新执行 wetype-paste phone，再扫描新的二维码。',
       token_expired:
-        '加入链接已过期（有效期 5 分钟）。请在电脑上重新执行 wetype-paste phone --rotate-token 刷新。',
+        '加入链接已过期（有效期 5 分钟）。请在电脑上重新执行 wetype-paste phone 刷新。',
       too_many_phones:
         '这台电脑绑定的手机已达上限（32 台）。请先在电脑上吊销不用的手机，再重新生成加入链接。',
     };
@@ -327,9 +330,8 @@
     closeSocket();
     if (!state.longToken) return;
     state.manuallyClosed = false;
-    state.authFailed = false;
     const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const url = `${scheme}//${location.host}/ws?token=${encodeURIComponent(state.longToken)}`;
+    const url = `${scheme}//${location.host}/ws`;
     let ws;
     try {
       ws = new WebSocket(url);
@@ -342,6 +344,12 @@
 
     ws.onopen = () => {
       if (state.ws !== ws) return;
+      try {
+        ws.send(JSON.stringify({ type: 'hello', token: state.longToken }));
+      } catch (error) {
+        ws.close();
+        return;
+      }
       startPing(ws);
     };
     ws.onmessage = (event) => {
@@ -353,10 +361,7 @@
       state.ws = null;
       stopPing();
       failPendingSend('与电脑的连接已断开，本次发送未确认。');
-      if (state.authFailed) {
-        handleAuthFailure();
-        return;
-      }
+      resetClipView();
       if (!state.manuallyClosed && state.longToken) {
         scheduleReconnect();
       }
@@ -367,12 +372,10 @@
   }
 
   function handleAuthFailure() {
-    state.authFailed = false;
     state.longToken = '';
     state.phoneId = '';
-    state.pendingSend = null;
+    els.sendText.value = '';
     forgetToken();
-    closeSocket();
     resetClipView();
     showJoin(
       '本机保存的加入凭证已失效（可能已在电脑上被吊销）。请重新扫描电脑上的二维码，或粘贴新的加入链接。'
@@ -393,6 +396,8 @@
 
     switch (msg.type) {
       case 'welcome': {
+        // 重连后的服务可能已重启，剪贴板序号也会重新计数。
+        resetClipView();
         state.phoneId = typeof msg.phone_id === 'string' ? msg.phone_id : '';
         state.pcName =
           typeof msg.pc_name === 'string' && msg.pc_name ? msg.pc_name : '电脑';
@@ -401,8 +406,12 @@
         setStatus('online');
         break;
       }
+      case 'clear':
+        resetClipView();
+        break;
       case 'clip': {
-        if (typeof msg.text !== 'string') return;
+        if (state.status !== 'online' || typeof msg.text !== 'string') return;
+        if (!msg.text) return resetClipView();
         showClip(
           msg.text,
           typeof msg.id === 'string' ? msg.id : '',
@@ -427,16 +436,7 @@
 
   function handleServerError(message) {
     if (message === 'unauthorized' || message === 'revoked') {
-      state.authFailed = true;
-      stopPing();
-      const ws = state.ws;
-      if (ws) {
-        try {
-          ws.close();
-        } catch (error) {
-          // onclose 会负责清理
-        }
-      }
+      handleAuthFailure();
       return;
     }
     if (state.pendingSend) {
@@ -517,7 +517,7 @@
     els.clipText.textContent = text;
     els.clipText.classList.remove('hidden');
     els.clipEmpty.classList.add('hidden');
-    els.clipOrigin.textContent = origin === 'phone' ? '来自本机发送' : '来自电脑';
+    els.clipOrigin.textContent = origin === 'phone' ? '来自手机' : '来自电脑';
     els.clipOrigin.classList.remove('hidden');
     els.clipTime.textContent = formatTime(ts);
     els.copyButton.disabled = false;
@@ -580,6 +580,7 @@
         copied = false;
       }
     }
+    if (state.latestClip !== text) return;
     if (!copied) copied = fallbackCopyTextarea(text);
     flashCopyButton(copied ? '已复制' : '复制失败');
   }
@@ -633,6 +634,7 @@
 
     window.addEventListener('pagehide', () => {
       state.manuallyClosed = true;
+      resetClipView();
       closeSocket();
     });
     window.addEventListener('pageshow', (event) => {
@@ -667,13 +669,12 @@
 
     bindEvents();
 
-    const params = new URLSearchParams(location.search);
+    const params = new URLSearchParams(location.hash.slice(1));
     const urlToken = params.get('token');
     const stored = readStoredToken();
 
     if (urlToken) {
-      // 一次性加入链接：先保留链接供确认，再把 token 从地址栏抹掉
-      const joinUrl = location.href;
+      // URL 片段不会随 HTTP 请求发送。尽早从浏览器历史中移除凭证。
       try {
         history.replaceState(null, '', '/');
       } catch (error) {
@@ -681,7 +682,7 @@
       }
       els.joinPanel.classList.remove('hidden');
       els.mainPanel.classList.add('hidden');
-      els.joinToken.value = joinUrl;
+      els.joinToken.value = urlToken;
       els.joinName.value = '';
       showJoinError('');
       setStatus('idle');

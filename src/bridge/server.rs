@@ -1,7 +1,7 @@
-use super::state::{Event, JoinError, PhoneRecord, Shared, MAX_TEXT_BYTES};
+use super::state::{JoinError, PhoneRecord, Shared, MAX_TEXT_BYTES};
 use axum::body::{Body, Bytes};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Query, State};
+use axum::extract::State;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::Response;
 use axum::routing::{get, post};
@@ -13,7 +13,8 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{broadcast, watch};
+use tokio::sync::watch;
+use tokio::task::JoinSet;
 use tokio_rustls::server::TlsStream;
 use tokio_rustls::TlsAcceptor;
 
@@ -22,6 +23,8 @@ const APP_JS: &str = include_str!("assets/app.js");
 const APP_CSS: &str = include_str!("assets/app.css");
 
 const WS_MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_TLS_HANDSHAKES: usize = 32;
+const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const AUTH_TIMEOUT: Duration = Duration::from_secs(5);
 const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_JOIN_BODY_BYTES: usize = 4096;
@@ -41,14 +44,19 @@ pub(crate) fn router(shared: Shared) -> Router {
 pub(crate) async fn serve(shared: Shared, listener: TcpListener, tls: Option<Arc<ServerConfig>>) {
     let router = router(shared.clone());
     let mut shutdown_rx = shared.subscribe_shutdown();
+    let worker = shared.clone();
     let shutdown = async move {
-        wait_shutdown(&mut shutdown_rx).await;
+        tokio::select! {
+            _ = wait_shutdown(&mut shutdown_rx) => (),
+            _ = worker.retry_revocations() => (),
+        }
     };
     let result = match tls {
         Some(config) => {
             let listener = TlsListener {
                 inner: listener,
                 acceptor: TlsAcceptor::from(config),
+                handshakes: JoinSet::new(),
             };
             axum::serve(listener, router)
                 .with_graceful_shutdown(shutdown)
@@ -85,9 +93,12 @@ fn static_response(content_type: &'static str, body: &'static str) -> Response {
     response
         .headers_mut()
         .insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
     response.headers_mut().insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("no-cache"),
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
     );
     response
 }
@@ -96,6 +107,9 @@ fn json_response(status: StatusCode, value: &Value) -> Response {
     let body = serde_json::to_vec(value).unwrap_or_else(|_| b"{\"ok\":false}".to_vec());
     let mut response = Response::new(Body::from(body));
     *response.status_mut() = status;
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response.headers_mut().insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static("application/json; charset=utf-8"),
@@ -141,11 +155,7 @@ struct JoinRequest {
     name: Option<String>,
 }
 
-async fn api_join(
-    State(shared): State<Shared>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
+async fn api_join(State(shared): State<Shared>, headers: HeaderMap, body: Bytes) -> Response {
     if body.len() > MAX_JOIN_BODY_BYTES {
         return json_error(StatusCode::PAYLOAD_TOO_LARGE, "bad_request", "请求内容过大");
     }
@@ -166,12 +176,12 @@ async fn api_join(
                 "ws": "/ws",
             }),
         ),
-        Err(JoinError::Invalid) => {
-            json_error(StatusCode::UNAUTHORIZED, "invalid_token", "加入链接无效或已使用")
-        }
-        Err(JoinError::Expired) => {
-            json_error(StatusCode::GONE, "token_expired", "加入链接已过期")
-        }
+        Err(JoinError::Invalid) => json_error(
+            StatusCode::UNAUTHORIZED,
+            "invalid_token",
+            "加入链接无效或已使用",
+        ),
+        Err(JoinError::Expired) => json_error(StatusCode::GONE, "token_expired", "加入链接已过期"),
         Err(JoinError::TooMany) => json_error(
             StatusCode::CONFLICT,
             "too_many_phones",
@@ -190,44 +200,34 @@ async fn api_join(
 
 // ── WebSocket ───────────────────────────────────────────────────────────
 
-#[derive(Deserialize)]
-struct WsQuery {
-    #[serde(default)]
-    token: Option<String>,
-}
-
-async fn ws_handler(
-    ws: WebSocketUpgrade,
-    State(shared): State<Shared>,
-    Query(query): Query<WsQuery>,
-) -> Response {
+async fn ws_handler(ws: WebSocketUpgrade, State(shared): State<Shared>) -> Response {
     ws.max_message_size(WS_MAX_MESSAGE_BYTES)
         .max_frame_size(WS_MAX_MESSAGE_BYTES)
-        .on_upgrade(move |socket| handle_socket(socket, shared, query.token))
+        .on_upgrade(move |socket| handle_socket(socket, shared))
 }
 
-async fn send_json(socket: &mut WebSocket, value: &Value) -> Result<(), axum::Error> {
+async fn send_json(socket: &mut WebSocket, value: &Value) -> Result<(), ()> {
     send_text(socket, &value.to_string()).await
 }
 
-async fn send_text(socket: &mut WebSocket, text: &str) -> Result<(), axum::Error> {
-    socket.send(Message::Text(text.into())).await
+async fn send_text(socket: &mut WebSocket, text: &str) -> Result<(), ()> {
+    tokio::time::timeout(WRITE_TIMEOUT, socket.send(Message::Text(text.into())))
+        .await
+        .map_err(|_| ())?
+        .map_err(|_| ())
+}
+
+async fn close_socket(socket: &mut WebSocket) {
+    let _ = tokio::time::timeout(WRITE_TIMEOUT, socket.send(Message::Close(None))).await;
 }
 
 async fn send_unauthorized(socket: &mut WebSocket) {
     let _ = send_json(socket, &json!({"type": "error", "message": "unauthorized"})).await;
-    let _ = socket.send(Message::Close(None)).await;
+    close_socket(socket).await;
 }
 
-async fn authenticate(
-    socket: &mut WebSocket,
-    shared: &Shared,
-    query_token: Option<String>,
-) -> Option<PhoneRecord> {
-    if let Some(token) = query_token.filter(|token| !token.is_empty()) {
-        return shared.find_phone_by_token(&token);
-    }
-    // 浏览器 WebSocket 不能带自定义头：也支持连接后首条 {"type":"hello","token":"..."} 认证
+async fn authenticate(socket: &mut WebSocket, shared: &Shared) -> Option<PhoneRecord> {
+    // 长期设备凭证仅从首条 hello 消息读取，绝不从请求地址取值。
     let deadline = tokio::time::Instant::now() + AUTH_TIMEOUT;
     loop {
         let frame = match tokio::time::timeout_at(deadline, socket.recv()).await {
@@ -235,7 +235,7 @@ async fn authenticate(
             _ => return None,
         };
         match frame {
-            Message::Text(text) => {
+            Message::Text(text) if text.len() <= MAX_JOIN_BODY_BYTES => {
                 let value: Value = serde_json::from_str(text.as_str()).ok()?;
                 if value.get("type").and_then(Value::as_str) != Some("hello") {
                     return None;
@@ -244,82 +244,81 @@ async fn authenticate(
                 return shared.find_phone_by_token(token);
             }
             Message::Ping(_) | Message::Pong(_) => continue,
-            Message::Close(_) | Message::Binary(_) => return None,
+            _ => return None,
         }
     }
 }
 
-async fn handle_socket(mut socket: WebSocket, shared: Shared, query_token: Option<String>) {
-    let Some(phone) = authenticate(&mut socket, &shared, query_token).await else {
+async fn handle_socket(mut socket: WebSocket, shared: Shared) {
+    let Some(phone) = authenticate(&mut socket, &shared).await else {
         send_unauthorized(&mut socket).await;
         return;
     };
-    // 先订阅广播与关闭信号，再登记在线，避免漏掉欢迎语之前到达的事件
-    let mut events = shared.subscribe_events();
-    let mut shutdown_rx = shared.subscribe_shutdown();
-    let Some(conn_id) = shared.mark_online(&phone.id) else {
+    let Some(mut revoked) = shared.mark_online(&phone) else {
         send_unauthorized(&mut socket).await;
         return;
     };
-    run_authenticated(&mut socket, &shared, &phone, &mut events, &mut shutdown_rx).await;
-    let _ = socket.send(Message::Close(None)).await;
-    shared.mark_offline(&phone.id, conn_id);
+    let mut shutdown = shared.subscribe_shutdown();
+    let mut writing_clip = false;
+    // 取消整个会话，包括正在等待的剪贴板写入与出站帧。撤销不能被剪贴板更新挤掉。
+    let was_revoked = tokio::select! {
+        biased;
+        _ = wait_shutdown(&mut revoked) => true,
+        _ = wait_shutdown(&mut shutdown) => false,
+        _ = run_authenticated(&mut socket, &shared, &phone, &mut writing_clip) => false,
+    };
+    // 取消写入时直接丢弃 socket，避免关闭帧将未写完的剪贴板数据一并刷出。
+    if !writing_clip {
+        if was_revoked || *revoked.borrow() {
+            let _ = send_json(&mut socket, &json!({"type": "error", "message": "revoked"})).await;
+        }
+        close_socket(&mut socket).await;
+    }
+    shared.mark_offline(&phone.id, revoked);
 }
 
 async fn run_authenticated(
     socket: &mut WebSocket,
     shared: &Shared,
     phone: &PhoneRecord,
-    events: &mut broadcast::Receiver<Event>,
-    shutdown_rx: &mut watch::Receiver<bool>,
+    writing_clip: &mut bool,
 ) {
     let welcome = json!({
         "type": "welcome",
         "phone_id": phone.id,
         "pc_name": shared.pc_name(),
     });
-    if send_json(socket, &welcome).await.is_err() {
+    if !shared.phone_exists(&phone.id) || send_json(socket, &welcome).await.is_err() {
         return;
     }
-    // 新手机立即看到当前 PC 剪贴板内容（若缓存中有）
-    if let Some(clip) = shared.latest_pc_clip() {
-        let payload = shared.cached_clip_payload(&clip);
-        if send_text(socket, &payload).await.is_err() {
-            return;
-        }
+    let mut clips = shared.subscribe_clip();
+    if !matches!(
+        tokio::time::timeout(Duration::from_secs(15), shared.refresh_before_replay()).await,
+        Ok(true)
+    ) {
+        return;
     }
-
+    // 首次连接和重连均发送当前值或清空指令。更新与首次回放共享同一条发送路径。
+    clips.mark_changed();
     loop {
-        let stopped = *shutdown_rx.borrow();
-        if stopped {
-            break;
-        }
         tokio::select! {
-            _ = wait_shutdown(shutdown_rx) => break,
-            event = events.recv() => {
-                match event {
-                    Ok(Event::Clip(payload)) => {
-                        if send_text(socket, payload.as_ref()).await.is_err() {
-                            break;
-                        }
-                    }
-                    Ok(Event::Revoke(id)) => {
-                        if id == phone.id {
-                            let _ = send_json(socket, &json!({"type": "error", "message": "revoked"})).await;
-                            break;
-                        }
-                    }
-                    Err(broadcast::error::RecvError::Lagged(_)) => {
-                        // 广播积压时跳过丢失的消息，补发最新 PC 剪贴板
-                        if let Some(clip) = shared.latest_pc_clip() {
-                            let payload = shared.cached_clip_payload(&clip);
-                            if send_text(socket, &payload).await.is_err() {
-                                break;
-                            }
-                        }
-                    }
-                    Err(broadcast::error::RecvError::Closed) => break,
+            changed = clips.changed() => {
+                if changed.is_err() {
+                    break;
                 }
+                let clip = clips.borrow_and_update().clone();
+                if !shared.phone_exists(&phone.id) {
+                    break;
+                }
+                if clips.has_changed().unwrap_or(false) {
+                    continue;
+                }
+                let payload = clip.as_ref().map_or(r#"{"type":"clear"}"#, |clip| clip.payload.as_str());
+                *writing_clip = true;
+                if send_text(socket, payload).await.is_err() {
+                    break;
+                }
+                *writing_clip = false;
             }
             incoming = socket.recv() => {
                 let Some(Ok(frame)) = incoming else { break; };
@@ -383,14 +382,10 @@ async fn handle_client_text(
                 return ack(socket, id, false, Some("文本超过 2 MiB 限制")).await;
             }
             if !shared.phone_exists(phone_id) {
-                let _ = send_json(socket, &json!({"type": "error", "message": "revoked"})).await;
                 return Flow::Close;
             }
             match shared.deliver_to_pc(text.to_owned()).await {
-                Ok(()) => {
-                    shared.broadcast_phone_clip(text);
-                    ack(socket, id, true, None).await
-                }
+                Ok(()) => ack(socket, id, true, None).await,
                 Err(error) => {
                     let error = error.trim();
                     let message = if error.is_empty() {
@@ -422,6 +417,7 @@ async fn handle_client_text(
 struct TlsListener {
     inner: TcpListener,
     acceptor: TlsAcceptor,
+    handshakes: JoinSet<Option<(TlsStream<TcpStream>, SocketAddr)>>,
 }
 
 impl axum::serve::Listener for TlsListener {
@@ -430,18 +426,28 @@ impl axum::serve::Listener for TlsListener {
 
     async fn accept(&mut self) -> (Self::Io, Self::Addr) {
         loop {
-            let (stream, addr) = match self.inner.accept().await {
-                Ok(pair) => pair,
-                Err(error) => {
-                    crate::log_error!("[wetype-paste] 手机桥接 accept 失败: {error}");
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                    continue;
+            tokio::select! {
+                completed = self.handshakes.join_next(), if !self.handshakes.is_empty() => {
+                    if let Some(Ok(Some(pair))) = completed {
+                        return pair;
+                    }
                 }
-            };
-            match tokio::time::timeout(TLS_HANDSHAKE_TIMEOUT, self.acceptor.accept(stream)).await {
-                Ok(Ok(tls_stream)) => return (tls_stream, addr),
-                // 自签证书未被信任、扫描探测或握手超时：跳过该连接，继续监听
-                Ok(Err(_)) | Err(_) => continue,
+                accepted = self.inner.accept(), if self.handshakes.len() < MAX_TLS_HANDSHAKES => {
+                    let (stream, addr) = match accepted {
+                        Ok(pair) => pair,
+                        Err(error) => {
+                            crate::log_error!("[wetype-paste] 手机桥接 accept 失败: {error}");
+                            tokio::time::sleep(Duration::from_millis(50)).await;
+                            continue;
+                        }
+                    };
+                    let acceptor = self.acceptor.clone();
+                    self.handshakes.spawn(async move {
+                        let stream = tokio::time::timeout(TLS_HANDSHAKE_TIMEOUT, acceptor.accept(stream))
+                            .await.ok()?.ok()?;
+                        Some((stream, addr))
+                    });
+                }
             }
         }
     }

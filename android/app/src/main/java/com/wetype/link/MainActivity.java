@@ -55,6 +55,7 @@ public final class MainActivity extends Activity {
     private TextView statusValue;
     private TextView statusDetail;
     private Button syncButton;
+    private Button retryButton;
     private TextView pairedBadge;
     private TextView localValue;
     private TextView devicesValue;
@@ -66,6 +67,7 @@ public final class MainActivity extends Activity {
     private Button joinButton;
     private Button cancelButton;
     private Button confirmButton;
+    private SyncRuntime.Confirmation displayedConfirmation;
     private Button unpairButton;
     private EditText codeInput;
     private TextView eventValue;
@@ -90,6 +92,8 @@ public final class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        Prefs.restoreChoice(this, true);
+        BootReceiver.startIfEnabled(this);
         handler.removeCallbacks(refreshTask);
         handler.post(refreshTask);
     }
@@ -336,7 +340,7 @@ public final class MainActivity extends Activity {
         addWithTop(root, title, 10);
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("手机不必安装微信输入法，也能与已配对的电脑端\n（微信输入法或 wetype-paste 客户端）同步剪贴板文本。");
+        subtitle.setText("手机不必安装微信输入法，也能与已配对的电脑端\n（微信输入法或 wetype-paste 客户端）同步剪贴板文字和图片。");
         subtitle.setTextSize(13.3f);
         subtitle.setTextColor(color(R.color.text_secondary));
         subtitle.setLineSpacing(dp(3), 1.15f);
@@ -393,13 +397,19 @@ public final class MainActivity extends Activity {
         syncButton = makeButton("开始同步");
         stylePrimary(syncButton);
         syncButton.setOnClickListener(v -> {
-            if (SyncRuntime.get().serviceRunning) {
+            if (Prefs.isEnabled(this)) {
                 stopSync();
             } else {
                 startSync();
             }
+            refreshUi();
         });
         addButton(statusCard, syncButton, 16, 50);
+        retryButton = makeButton("重试启动");
+        styleAccent(retryButton);
+        retryButton.setVisibility(View.GONE);
+        retryButton.setOnClickListener(view -> BootReceiver.startIfEnabled(this));
+        addButton(statusCard, retryButton, 10, 48);
 
         addDivider(statusCard, 18, 0);
 
@@ -482,7 +492,6 @@ public final class MainActivity extends Activity {
 
         confirmButton = makeButton("确认配对");
         stylePrimary(confirmButton);
-        confirmButton.setOnClickListener(v -> sendAction(SyncService.ACTION_CONFIRM, null));
         addButton(connectCard, confirmButton, 14, 50);
 
         cancelButton = makeButton("取消配对");
@@ -490,9 +499,9 @@ public final class MainActivity extends Activity {
         cancelButton.setOnClickListener(v -> sendAction(SyncService.ACTION_CANCEL, null));
         addButton(connectCard, cancelButton, 10, 48);
 
-        unpairButton = makeButton("解除配对");
+        unpairButton = makeButton("选择设备解除配对");
         styleDanger(unpairButton);
-        unpairButton.setOnClickListener(v -> confirmUnpair());
+        unpairButton.setOnClickListener(v -> selectPeer());
         addButton(connectCard, unpairButton, 14, 48);
         addCard(root, connectCard, 14);
 
@@ -510,7 +519,7 @@ public final class MainActivity extends Activity {
         addCard(root, activityCard, 14);
 
         TextView footer = new TextView(this);
-        footer.setText("LSPosed API 101 · Android 10+\n仅同步文本 · 单条上限 256 KiB");
+        footer.setText("LSPosed API 101 · Android 10+\n文字上限 256 KiB · 图片上限 16 MiB");
         footer.setTextSize(10.6f);
         footer.setTextColor(color(R.color.text_tertiary));
         footer.setGravity(Gravity.CENTER);
@@ -639,22 +648,38 @@ public final class MainActivity extends Activity {
     }
 
     private void startSync() {
-        Prefs.setEnabled(this, true);
         SyncRuntime.get().lastError = "";
-        sendAction(SyncService.ACTION_START, null);
+        Prefs.setEnabled(this, true);
+        BootReceiver.startIfEnabled(this);
     }
 
     private void stopSync() {
         Prefs.setEnabled(this, false);
-        sendAction(SyncService.ACTION_STOP, null);
+        stopService(new Intent(this, SyncService.class));
     }
 
-    private void confirmUnpair() {
+    private void selectPeer() {
+        SyncRuntime.Group group = SyncRuntime.get().bus.group();
+        if (group == null) {
+            return;
+        }
+        String[] labels = new String[group.peers.length];
+        for (int i = 0; i < group.peers.length; i++) {
+            labels[i] = group.peers[i].label;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("选择要移出设备组的设备")
+                .setItems(labels, (dialog, index) -> confirmUnpair(group.peers[index]))
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void confirmUnpair(SyncRuntime.Peer selected) {
         AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle("解除配对")
-                .setMessage("这会在跨设备设备组中解除本机与所有电脑设备的绑定，手机与电脑将停止剪贴板同步。")
+                .setMessage(getString(R.string.remove_device, selected.label))
                 .setPositiveButton("解除配对",
-                        (d, which) -> sendAction(SyncService.ACTION_UNPAIR, null))
+                        (d, which) -> sendAction(SyncService.ACTION_UNPAIR, selected.token))
                 .setNegativeButton("取消", null)
                 .create();
         dialog.setOnShowListener(d -> {
@@ -666,15 +691,15 @@ public final class MainActivity extends Activity {
         dialog.show();
     }
 
-    private void sendAction(String action, String code) {
+    private void sendAction(String action, String argument) {
         Intent intent = new Intent(this, SyncService.class).setAction(action);
-        if (code != null) {
-            intent.putExtra(SyncService.EXTRA_CODE, code);
+        if (argument != null) {
+            intent.putExtra(SyncService.EXTRA_ARGUMENT, argument);
         }
         try {
             startForegroundService(intent);
         } catch (Throwable error) {
-            SyncRuntime.get().lastError = "启动同步服务失败："
+            SyncRuntime.get().lastError = "无法操作同步服务："
                     + (error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage());
             refreshUi();
         }
@@ -693,13 +718,13 @@ public final class MainActivity extends Activity {
         view.setAlpha(enabled ? 1f : 0.42f);
     }
 
-    private void updateSyncButton(boolean running) {
-        if (lastSyncStyle != null && lastSyncStyle == running) {
+    private void updateSyncButton(boolean enabled) {
+        if (lastSyncStyle != null && lastSyncStyle == enabled) {
             return;
         }
-        lastSyncStyle = running;
-        statusDot.setBackground(oval(color(running ? R.color.status_active : R.color.status_idle)));
-        if (running) {
+        lastSyncStyle = enabled;
+        statusDot.setBackground(oval(color(enabled ? R.color.status_active : R.color.status_idle)));
+        if (enabled) {
             syncButton.setText("停止同步");
             applyButton(syncButton, color(R.color.run_button_fill), color(R.color.text_primary),
                     color(R.color.run_button_border), 1f, color(R.color.ripple_soft));
@@ -723,35 +748,52 @@ public final class MainActivity extends Activity {
     private void refreshUi() {
         SyncRuntime.Snapshot snapshot = SyncRuntime.get();
         boolean enabled = Prefs.isEnabled(this);
-        boolean running = snapshot.serviceRunning;
-        boolean active = running && snapshot.opened;
+        boolean running = enabled && snapshot.serviceRunning;
+        boolean active = running && snapshot.opened && snapshot.verified
+                && !snapshot.reconnecting && !snapshot.waitingForUnlock;
+        SyncRuntime.Group group = snapshot.bus.group();
+        boolean paired = group != null;
+        updateSyncButton(enabled);
+        retryButton.setVisibility(enabled && !running && !snapshot.lastError.isEmpty()
+                ? View.VISIBLE : View.GONE);
+        updatePairedBadge(paired);
 
-        updateSyncButton(running);
-        updatePairedBadge(snapshot.paired);
-
-        if (running) {
-            statusValue.setText(snapshot.status == null || snapshot.status.isEmpty()
-                    ? "正在启动…" : snapshot.status);
-            statusDetail.setText(snapshot.paired
-                    ? "同一设备组内，手机复制的文本会自动发送到已配对的电脑。"
+        if (running && !active) {
+            statusValue.setText(snapshot.waitingForUnlock ? "等待开机后首次解锁"
+                    : snapshot.reconnecting ? "正在重新连接…" : snapshot.status);
+            statusDetail.setText(snapshot.waitingForUnlock ? getString(R.string.lock_policy)
+                    : "连接就绪后才能同步。可随时点下方按钮停止服务和自动重试。");
+            statusPillText.setText("服务运行中 · 未就绪");
+        } else if (active) {
+            statusValue.setText(snapshot.status);
+            statusDetail.setText(paired ? getString(R.string.lock_policy)
                     : "同步服务已就绪，完成配对后即可双向同步。");
-            statusPillText.setText(snapshot.paired ? "已配对 · 同步中" : "同步服务运行中");
+            statusPillText.setText(paired ? "已配对 · 同步中" : "服务已就绪");
         } else if (enabled) {
-            statusValue.setText("同步已暂停");
-            statusDetail.setText("点击下方按钮重新启动同步服务。");
-            statusPillText.setText("服务未运行");
+            boolean starting = snapshot.lastError.isEmpty();
+            statusValue.setText(starting ? "正在启动同步…" : "同步启动失败");
+            statusDetail.setText(starting ? getString(R.string.lock_policy)
+                    : "请检查系统自启动和后台运行权限，然后点“重试启动”。");
+            statusPillText.setText("已开启 · 服务未就绪");
         } else {
             statusValue.setText("未启动");
-            statusDetail.setText("点击下方按钮开启同步服务。");
+            statusDetail.setText("已关闭同步和开机自启。点“开始同步”可重新开启。");
             statusPillText.setText("未启动");
         }
 
         localValue.setText(snapshot.localName.isEmpty()
                 ? (active ? "尚未读取到本机设备信息" : "尚未连接核心")
                 : snapshot.localName);
-        devicesValue.setText(snapshot.devices.isEmpty()
-                ? (snapshot.paired ? "已配对，设备列表为空" : "尚未配对")
-                : snapshot.devices);
+        StringBuilder devices = new StringBuilder();
+        if (group != null) {
+            for (SyncRuntime.Peer peer : group.peers) {
+                if (devices.length() > 0) {
+                    devices.append('\n');
+                }
+                devices.append(peer.label);
+            }
+        }
+        devicesValue.setText(paired ? devices : "尚未配对");
         eventValue.setText(snapshot.lastEvent.isEmpty() ? "暂无" : snapshot.lastEvent);
         eventValue.setTextColor(color(snapshot.lastEvent.isEmpty()
                 ? R.color.text_tertiary : R.color.text_primary));
@@ -759,40 +801,50 @@ public final class MainActivity extends Activity {
         errorValue.setTextColor(color(snapshot.lastError.isEmpty()
                 ? R.color.text_tertiary : R.color.danger));
 
-        boolean pairingBusy = snapshot.pairingActive || snapshot.confirmationRequired;
-        requestButton.setVisibility(snapshot.paired || pairingBusy ? View.GONE : View.VISIBLE);
-        setEnabledAlpha(requestButton, active && !snapshot.paired && !pairingBusy);
+        SyncRuntime.Confirmation shown = active ? snapshot.confirmation : null;
+        if (displayedConfirmation != shown) {
+            // Never retarget an already queued tap to a replacement request.
+            confirmButton.cancelPendingInputEvents();
+            confirmButton.setPressed(false);
+            confirmButton.setOnClickListener(shown == null ? null : v -> {
+                confirmButton.setEnabled(false);
+                sendAction(SyncService.ACTION_CONFIRM, shown.token);
+            });
+            displayedConfirmation = shown;
+        }
+        boolean pairingBusy = snapshot.pairingActive || shown != null;
+        requestButton.setVisibility(paired || pairingBusy ? View.GONE : View.VISIBLE);
+        setEnabledAlpha(requestButton, active && !paired && !pairingBusy);
 
-        boolean showCode = !snapshot.pairingCode.isEmpty() && !snapshot.confirmationRequired;
+        boolean showCode = active && !snapshot.pairingCode.isEmpty() && shown == null;
         pairingCodeBox.setVisibility(showCode ? View.VISIBLE : View.GONE);
         pairingCodeValue.setText(showCode ? snapshot.pairingCode : "");
 
-        if (snapshot.confirmationRequired) {
-            pairingHint.setText(getString(R.string.pairing_confirm_hint,
-                    snapshot.peerName.isEmpty() ? "电脑端" : snapshot.peerName));
+        if (shown != null) {
+            pairingHint.setText(getString(R.string.pairing_confirm_hint, shown.label));
         } else if (snapshot.pairingActive && snapshot.pairingCode.isEmpty()) {
             pairingHint.setText("等待电脑端确认本次加入请求…");
         } else if (snapshot.pairingActive) {
             pairingHint.setText("请在电脑端（微信输入法或 wetype-paste 客户端）输入下方的 6 位配对码。配对码过期后请重新生成。");
-        } else if (snapshot.paired) {
-            pairingHint.setText("已加入同一设备组，剪贴板文本会自动同步。");
+        } else if (paired) {
+            pairingHint.setText("已加入同一设备组，剪贴板文字和图片会自动同步。");
         } else if (!active) {
             pairingHint.setText("先开启同步服务，再与电脑配对。");
         } else {
             pairingHint.setText("尚未配对。任选一端生成配对码，在另一端输入并确认。");
         }
 
-        boolean showJoin = active && !snapshot.paired && !pairingBusy;
+        boolean showJoin = active && !paired && !pairingBusy;
         joinRow.setVisibility(showJoin ? View.VISIBLE : View.GONE);
         codeInput.setEnabled(showJoin);
         codeInput.setAlpha(showJoin ? 1f : 0.55f);
         setEnabledAlpha(joinButton, showJoin && codeInput.getText().toString().matches("\\d{6}"));
 
-        confirmButton.setVisibility(snapshot.confirmationRequired ? View.VISIBLE : View.GONE);
-        setEnabledAlpha(confirmButton, active && snapshot.confirmationRequired);
+        confirmButton.setVisibility(shown != null ? View.VISIBLE : View.GONE);
+        setEnabledAlpha(confirmButton, active && shown != null);
         cancelButton.setVisibility(pairingBusy ? View.VISIBLE : View.GONE);
         setEnabledAlpha(cancelButton, active && pairingBusy);
-        unpairButton.setVisibility(snapshot.paired && !pairingBusy ? View.VISIBLE : View.GONE);
-        setEnabledAlpha(unpairButton, active && snapshot.paired && !pairingBusy);
+        unpairButton.setVisibility(paired && !pairingBusy ? View.VISIBLE : View.GONE);
+        setEnabledAlpha(unpairButton, active && paired && !pairingBusy);
     }
 }

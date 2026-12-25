@@ -16,20 +16,24 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::Duration;
-use tokio::sync::Notify;
-use wx_ime_sdk::Client;
+use tokio::sync::{mpsc, oneshot, Notify};
+
+pub(crate) enum Refresh {
+    Notify(Arc<Notify>),
+    BeforeReplay(mpsc::Sender<oneshot::Sender<()>>),
+}
 
 /// 手机把文本发回电脑时调用：写入系统剪贴板。返回 Err 时页面收到写入失败提示。
-pub type PhoneSink = Arc<
-    dyn Fn(String) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>> + Send + Sync,
->;
+pub type PhoneSink =
+    Arc<dyn Fn(String) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>> + Send + Sync>;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct BridgeConfig {
     pub enabled: bool,
     pub port: u16,
     pub host: Option<String>,
+    /// 明文调试仅对当前进程有效，同时忽略旧配置中的 no_tls。
+    #[serde(skip_deserializing)]
     pub no_tls: bool,
     pub tls_cert: Option<PathBuf>,
     pub tls_key: Option<PathBuf>,
@@ -60,9 +64,10 @@ pub fn load_config(state_dir: &Path) -> BridgeConfig {
 }
 
 pub fn save_config(state_dir: &Path, config: &BridgeConfig) -> Result<()> {
-    std::fs::create_dir_all(state_dir)?;
-    let raw = serde_json::to_string_pretty(config)?;
-    std::fs::write(config_path(state_dir), raw)?;
+    let mut persisted = config.clone();
+    persisted.no_tls = false;
+    let raw = serde_json::to_vec_pretty(&persisted)?;
+    util::write_private(&config_path(state_dir), &raw)?;
     Ok(())
 }
 
@@ -94,7 +99,7 @@ impl BridgeOptions {
 pub struct BridgeInfo {
     /// 页面地址：`https://<lan-ip>:<port>/`（不含一次性 token）。
     pub url: String,
-    /// 一次性加入地址：`https://<lan-ip>:<port>/join?token=<token>`。
+    /// 一次性加入地址：`https://<lan-ip>:<port>/join#token=<token>`。
     pub join_url: String,
     /// 加入地址的终端二维码（ANSI 块字符），生成失败时为空串。
     pub qr: String,
@@ -121,15 +126,31 @@ pub struct BridgeSnapshot {
     pub join_url: String,
     pub qr: String,
     pub tls: bool,
+    pub token_expires_in: u64,
     pub phones: Vec<PhoneView>,
 }
 
 #[derive(Clone)]
 pub struct BridgeHandle {
     inner: state::Shared,
+    // 显示地址可能是探测出的局域网地址，配置文件也可能在启动后被修改。
+    bind_host: Arc<str>,
+    requested_port: u16,
 }
 
 impl BridgeHandle {
+    pub(crate) fn matches_listener(
+        &self,
+        host: Option<&str>,
+        port: Option<u16>,
+        no_tls: Option<bool>,
+    ) -> bool {
+        let info = self.info();
+        host.is_none_or(|h| self.bind_host.eq_ignore_ascii_case(normalize_bind_host(h)))
+            && port.is_none_or(|p| p == self.requested_port || p == info.port)
+            && no_tls.is_none_or(|plain| plain != info.tls)
+    }
+
     pub fn info(&self) -> BridgeInfo {
         self.inner.info()
     }
@@ -142,31 +163,70 @@ impl BridgeHandle {
         self.inner.snapshot(self.inner.is_running())
     }
 
-    pub async fn revoke(&self, id: &str) -> bool {
-        self.inner.revoke(id)
+    /// 只有用户主动请求加入链接时才签发一次性令牌。
+    pub fn join_snapshot(&self) -> BridgeSnapshot {
+        self.inner.join_snapshot()
+    }
+
+    pub async fn revoke(&self, id: &str) -> Result<bool> {
+        let shared = self.inner.clone();
+        let id = id.to_owned();
+        tokio::task::spawn_blocking(move || shared.revoke(&id)).await?
     }
 
     pub fn push_pc_clipboard(&self, text: &str) {
         self.inner.push_pc_clipboard(text);
     }
 
+    pub fn clear_pc_clipboard(&self) {
+        self.inner.clear_pc_clipboard();
+    }
+
+    pub(crate) fn has_subscribers(&self) -> bool {
+        self.inner.has_subscribers()
+    }
+
+    /// 由剪贴板写入者在写成功后按提交顺序调用，避免过期回执覆盖后来的复制或清空。
+    pub fn push_phone_clipboard(&self, text: &str) {
+        self.inner.push_phone_clipboard(text);
+    }
+
     pub fn shutdown(&self) {
         self.inner.shutdown();
+    }
+
+    /// 等待监听器实际释放端口，保证下一条 phone 命令可以立即重新绑定。
+    pub async fn shutdown_and_wait(&self) {
+        if let Some(task) = self.inner.shutdown() {
+            let _ = task.await;
+        }
+    }
+}
+
+fn normalize_bind_host(host: &str) -> &str {
+    match host.trim() {
+        "" => "0.0.0.0",
+        h if h.starts_with('[') && h.ends_with(']') => &h[1..h.len() - 1],
+        h => h,
     }
 }
 
 pub async fn start(
-    client: Client,
+    pc_name: String,
     notify: Arc<Notify>,
     sink: PhoneSink,
     options: BridgeOptions,
 ) -> Result<BridgeHandle> {
-    let bind_host = options
-        .host
-        .as_deref()
-        .map(str::trim)
-        .filter(|host| !host.is_empty())
-        .unwrap_or("0.0.0.0");
+    start_with_refresh(pc_name, Refresh::Notify(notify), sink, options).await
+}
+
+pub(crate) async fn start_with_refresh(
+    pc_name: String,
+    refresh: Refresh,
+    sink: PhoneSink,
+    options: BridgeOptions,
+) -> Result<BridgeHandle> {
+    let bind_host = normalize_bind_host(options.host.as_deref().unwrap_or_default());
     // 先绑端口再启动后台服务：端口被占用时立刻返回清晰错误
     let listener = tokio::net::TcpListener::bind((bind_host, options.port))
         .await
@@ -181,9 +241,9 @@ pub async fn start(
         .context("手机桥接获取监听地址失败")?
         .port();
 
-    let display_host = match options.host.as_deref().map(str::trim).filter(|h| !h.is_empty()) {
-        Some(host) if host != "0.0.0.0" && host != "::" && host != "[::]" => host.to_string(),
-        _ => util::detect_lan_ip().to_string(),
+    let display_host = match bind_host {
+        "0.0.0.0" | "::" => util::detect_lan_ip().to_string(),
+        host => host.to_string(),
     };
     let scheme = if options.no_tls { "http" } else { "https" };
     let url_host = if display_host.contains(':') && !display_host.starts_with('[') {
@@ -204,7 +264,12 @@ pub async fn start(
         )?)
     };
 
-    let pc_name = resolve_pc_name(&client).await;
+    let name = util::sanitize_text(pc_name.trim(), 48);
+    let pc_name = if name.trim().is_empty() {
+        "电脑".to_owned()
+    } else {
+        name.trim().to_owned()
+    };
     let info = BridgeInfo {
         url,
         join_url: String::new(),
@@ -219,25 +284,14 @@ pub async fn start(
         info,
         pc_name,
         sink,
-        notify,
+        refresh,
         state::JOIN_TOKEN_TTL,
-    );
+    )?;
     let task = tokio::spawn(server::serve(shared.clone(), listener, tls_config));
     shared.set_server_task(task);
-    Ok(BridgeHandle { inner: shared })
-}
-
-async fn resolve_pc_name(client: &Client) -> String {
-    match tokio::time::timeout(Duration::from_millis(800), client.local_device()).await {
-        Ok(Ok(device)) => {
-            let name = util::sanitize_text(device.name.trim(), 48);
-            let name = name.trim();
-            if name.is_empty() {
-                "电脑".to_string()
-            } else {
-                name.to_string()
-            }
-        }
-        _ => "电脑".to_string(),
-    }
+    Ok(BridgeHandle {
+        inner: shared,
+        bind_host: Arc::from(bind_host),
+        requested_port: options.port,
+    })
 }

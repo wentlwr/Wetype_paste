@@ -6,10 +6,12 @@ use serde_json::json;
 use std::{path::PathBuf, time::Duration};
 use wx_ime_protocol::{clipboard::CosUrl, crypto::sha256};
 
-pub(crate) const MAX_IMAGE_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_IMAGE_BYTES: usize = 16 * 1024 * 1024;
 pub(crate) struct Cos {
     http: reqwest::Client,
     capture: Option<PathBuf>,
+    #[cfg(test)]
+    pub(crate) test_server: Option<super::tests::TestServer>,
 }
 impl Cos {
     pub fn new(capture: Option<PathBuf>) -> Result<Self> {
@@ -21,6 +23,8 @@ impl Cos {
                 .build()
                 .map_err(|_| Error::CosTransport)?,
             capture,
+            #[cfg(test)]
+            test_server: None,
         })
     }
     fn capture(&self, method: &str, url: &CosUrl, status: u16, body: &[u8]) -> Result<()> {
@@ -39,11 +43,16 @@ impl Cos {
         Ok(())
     }
     pub async fn put(&self, url: &CosUrl, bytes: Vec<u8>) -> Result<()> {
+        #[cfg(test)]
+        if let Some(server) = &self.test_server {
+            return server.put(url, bytes);
+        }
+        let capture = self.capture.as_ref().map(|_| bytes.clone());
         let response = self
             .http
             .put(url.expose())
             .header("Content-Type", "application/octet-stream")
-            .body(bytes.clone())
+            .body(bytes)
             .send()
             .await
             .map_err(|_| Error::CosTransport)?;
@@ -51,9 +60,16 @@ impl Cos {
         if !matches!(status, 200 | 201 | 204) {
             return Err(Error::CosHttp(status));
         }
-        self.capture("PUT", url, status, &bytes)
+        if let Some(bytes) = capture {
+            self.capture("PUT", url, status, &bytes)?;
+        }
+        Ok(())
     }
     pub async fn get(&self, url: &CosUrl, limit: usize) -> Result<Vec<u8>> {
+        #[cfg(test)]
+        if let Some(server) = &self.test_server {
+            return server.get(url, limit);
+        }
         let mut response = self
             .http
             .get(url.expose())
