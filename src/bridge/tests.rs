@@ -1117,10 +1117,24 @@ fn private_replace_keeps_old_readers_and_cleans_up_failed_commits() {
     let file = dir.path().join("phones.json");
     util::write_private(&file, b"old").unwrap();
     let mut previous = std::fs::File::open(&file).unwrap();
-    util::write_private(&file, b"new").unwrap();
+    let replaced = util::write_private(&file, b"new");
     let mut buf = Vec::new();
     std::io::Read::read_to_end(&mut previous, &mut buf).unwrap();
     assert_eq!(buf, b"old");
+    drop(previous);
+
+    // MoveFileExW 可能拒绝替换仍有读句柄的目标。失败必须保留旧文件，
+    // 清理临时文件，并允许在读句柄关闭后重新提交。
+    #[cfg(windows)]
+    let replaced = match replaced {
+        Err(error) if matches!(error.raw_os_error(), Some(5 | 32)) => {
+            assert_eq!(std::fs::read(&file).unwrap(), b"old");
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+            util::write_private(&file, b"new")
+        }
+        other => other,
+    };
+    replaced.unwrap();
     assert_eq!(std::fs::read(&file).unwrap(), b"new");
     #[cfg(unix)]
     {

@@ -33,7 +33,7 @@ jobs:
       tag: ${{ steps.meta.outputs.tag }}
       revision: ${{ steps.meta.outputs.revision }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
@@ -48,7 +48,7 @@ jobs:
 
       - name: Share versioned manifests with all runners
         if: steps.meta.outputs.tag
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: build-manifests
           path: |
@@ -100,12 +100,12 @@ jobs:
             target: x86_64-pc-windows-msvc
             ext: zip
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           ref: ${{ needs.prepare.outputs.revision }}
           persist-credentials: false
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           name: build-manifests
 
@@ -175,7 +175,7 @@ jobs:
           ls -lh "$expected"
 
       - name: Upload release archive
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: release-${{ matrix.platform }}-${{ matrix.arch }}
           path: dist/wetype-paste-${{ needs.prepare.outputs.version }}-${{ matrix.platform }}-${{ matrix.arch }}.${{ matrix.ext }}
@@ -191,13 +191,13 @@ jobs:
       ANDROID_BUILD_TOOLS: 36.0.0
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           ref: ${{ needs.prepare.outputs.revision }}
           persist-credentials: false
           sparse-checkout: android/scripts
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           name: android-apk
           path: android/app/build/outputs/apk
@@ -240,7 +240,7 @@ jobs:
           ls -lh "$arm64_apk" "$universal_apk"
 
       - name: Upload release APKs
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: release-android
           path: |
@@ -261,7 +261,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Download all release archives
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           pattern: release-*
           path: dist
