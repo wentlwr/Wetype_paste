@@ -1,8 +1,12 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
+  # Release calls these checks for the exact revision it will publish.
+  workflow_call:
+    inputs:
+      revision:
+        required: true
+        type: string
   pull_request:
   workflow_dispatch:
 
@@ -39,6 +43,15 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.revision || github.sha }}
+          persist-credentials: false
+
+      - name: Use the release manifests
+        if: inputs.revision
+        uses: actions/download-artifact@v4
+        with:
+          name: build-manifests
 
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
@@ -83,7 +96,8 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           for script in packaging/*.sh android/scripts/*.sh; do bash -n "$script"; done
-          bash packaging/test-install.sh
+          bash .github/scripts/test-install.sh
+          python3 -B -m unittest discover -s .github/scripts -p 'test_*.py'
           node --test src/bridge/app.test.js
           python3 - <<'PY'
           import pathlib, re, tomllib
@@ -95,7 +109,7 @@ jobs:
       - name: Test Windows installation and cleanup
         if: runner.os == 'Windows'
         shell: pwsh
-        run: ./packaging/test-install.ps1
+        run: ./.github/scripts/test-install.ps1
 
       - name: Run SDK regression tests
         if: runner.os == 'Linux'
@@ -107,6 +121,7 @@ jobs:
         run: cargo test --locked --all-targets ${{ matrix.features }}
 
       - name: Build release binaries
+        if: ${{ !inputs.revision }}
         run: cargo build --release --locked ${{ matrix.features }}
 
   android:
@@ -119,6 +134,15 @@ jobs:
       ANDROID_NDK_VERSION: 27.2.12479018
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.revision || github.sha }}
+          persist-credentials: false
+
+      - name: Use the release manifests
+        if: inputs.revision
+        uses: actions/download-artifact@v4
+        with:
+          name: build-manifests
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
