@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  macOS LaunchAgent template for wetype-paste (v0.3).
+
+  Installed by packaging/install.sh to:
+    ~/Library/LaunchAgents/com.wentlwr.wetype-paste.plist
+
+  Placeholders (substituted by install.sh after XML-escaping the paths; the
+  discrete tokens are defined in packaging/install.sh, not repeated here so a
+  plain textual substitution of the whole file can never rewrite this comment):
+    binary path        executable to launch; normally <install_dir>/wetype-paste-daemon.
+                       In no-bridge mode install.sh uses <install_dir>/wetype-paste
+                       instead and the extra arguments hold: run, no-bridge,
+                       poll-interval, 1, log-file, <state>/logs/daemon.log.
+    extra args         zero or more <string> elements inside ProgramArguments
+                       (empty on a normal install).
+    error log path     stderr redirection: <state>/logs/daemon.err.log
+
+  Logging: the daemon initialises its own logger on <state>/logs/daemon.log
+  (rotated to daemon.log.1 when larger than 2 MiB), so launchd must not redirect
+  to that same file. StandardOutPath is intentionally omitted (the daemon writes
+  nothing to stdout); stderr is captured in daemon.err.log so panic output from
+  init failures is kept.
+
+  KeepAlive SuccessfulExit=false restarts the job after crashes (non-zero exit)
+  but leaves it stopped after a clean exit (0), so a stop request or launchctl
+  bootout really stops it; the CLI restart command uses launchctl kickstart -k.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.wentlwr.wetype-paste</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>__BIN__</string>
+    __EXTRA_ARGS__
+  </array>
+
+  <key>RunAtLoad</key>
+  <true/>
+
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+
+  <key>ThrottleInterval</key>
+  <integer>5</integer>
+
+  <key>LimitLoadToSessionType</key>
+  <string>Aqua</string>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+
+  <key>StandardErrorPath</key>
+  <string>__ERR_LOG__</string>
+</dict>
+</plist>
