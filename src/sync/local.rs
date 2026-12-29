@@ -7,6 +7,8 @@ struct ClipboardState {
     initialized: bool,
     observed_binding: Binding,
     last: Option<Content>,
+    // Sequence of the empty clipboard left by a failed remote write, if available.
+    cleared_at: u32,
     source: Source,
     last_error: Option<Instant>,
     send_current: bool,
@@ -23,7 +25,10 @@ enum Source {
 impl ClipboardState {
     fn publish(&self, bridge: Option<&BridgeHandle>) {
         let Some(bridge) = bridge else { return };
-        match (self.source == Source::Cloud, self.last.as_ref().and_then(Content::text)) {
+        match (
+            self.source == Source::Cloud,
+            self.last.as_ref().and_then(Content::text),
+        ) {
             (false, Some(text)) if self.source == Source::Phone => {
                 bridge.push_phone_clipboard(text)
             }
@@ -35,6 +40,7 @@ impl ClipboardState {
     fn record_copy(
         &mut self,
         value: Option<Content>,
+        sequence: u32,
         binding: Binding,
         tx: &watch::Sender<LocalCopy>,
     ) -> bool {
@@ -42,7 +48,14 @@ impl ClipboardState {
             Content::Text(text) => !text.is_empty(),
             Content::Image(bytes) => !bytes.is_empty(),
         });
-        let changed = self.initialized && value != self.last;
+        // Another clear or an unsupported format also reads as None. A new
+        // sequence means that it must supersede the failed delivery.
+        let replaced_clear = self.cleared_at != 0 && sequence != 0 && sequence != self.cleared_at;
+        let changed = self.initialized && (value != self.last || replaced_clear);
+        let same_binding = self.observed_binding == binding;
+        if changed || !same_binding {
+            self.cleared_at = 0;
+        }
         if changed || !self.initialized {
             self.source = Source::Local;
             self.last = value;
@@ -50,7 +63,6 @@ impl ClipboardState {
         }
         // A rebind may coalesce several watch updates. Content copied before we
         // observed the new group is a baseline, never a new send to that group.
-        let same_binding = self.observed_binding == binding;
         self.observed_binding = binding;
         let initial_send = self.send_current && binding.group != 0 && binding.generation == 1;
         if initial_send || changed {
@@ -77,13 +89,28 @@ impl ClipboardState {
         changed
     }
 
-    fn committed(
+    /// Return whether the bridge needs to refresh its view of the clipboard.
+    fn record_write(
         &mut self,
+        result: &Result<()>,
         content: Content,
         source: Source,
         binding: Binding,
         tx: &watch::Sender<LocalCopy>,
-    ) {
+    ) -> bool {
+        if let Err(error) = result {
+            let Some(clear) = error.downcast_ref::<clipboard::ClearedOnWrite>() else {
+                return false;
+            };
+            if source != Source::Cloud {
+                return false;
+            }
+            // Mirror the clear without advancing the revision that protects
+            // the outstanding receipt. A retry must still pass the same guard.
+            self.last = None;
+            self.cleared_at = clear.0;
+            return true;
+        }
         // Win32 reads normalize CRLF. Mirror that representation here as well.
         #[cfg(windows)]
         let content = match content {
@@ -91,11 +118,13 @@ impl ClipboardState {
             other => other,
         };
         self.last = Some(content);
+        self.cleared_at = 0;
         self.source = source;
         self.observed_binding = binding;
         self.initialized = true;
         self.send_current = false;
         LocalCopy::replace(tx, binding, None);
+        true
     }
 
     async fn observe(
@@ -114,13 +143,14 @@ impl ClipboardState {
             }
             self.initialized = false;
             self.last = None;
+            self.cleared_at = 0;
             return false;
         }
         match clipboard::read(shared.backend, binding.group != 0).await {
-            Ok(value) => {
+            Ok((value, sequence)) => {
                 let recovered = self.last_error.take().is_some();
                 let was_initialized = self.initialized;
-                let changed = self.record_copy(value, binding, tx);
+                let changed = self.record_copy(value, sequence, binding, tx);
                 if changed || !was_initialized || recovered || refresh {
                     self.publish(bridge.as_ref());
                 }
@@ -148,11 +178,15 @@ impl ClipboardState {
         tx: &watch::Sender<LocalCopy>,
         command: WriteRequest,
     ) {
-        let WriteRequest { content, guard, reply } = command;
+        let WriteRequest {
+            content,
+            guard,
+            reply,
+        } = command;
         if reply.is_closed() {
             return;
         }
-        let source = if let Some(guard) = guard {
+        let (source, sequence) = if let Some(guard) = guard {
             if guard.binding != shared.binding() || guard.revision != tx.borrow().revision {
                 let _ = reply.send(Ok(())); // superseded during the fetch
                 return;
@@ -169,23 +203,19 @@ impl ClipboardState {
                 let _ = reply.send(Ok(()));
                 return;
             }
-            Source::Cloud
+            // Recheck a failed write's sequence under the Win32 clipboard lock.
+            (Source::Cloud, self.cleared_at)
         } else {
-            Source::Phone
+            (Source::Phone, 0)
         };
         if reply.is_closed() {
             return;
         }
-        match clipboard::write(shared.backend, &content).await {
-            Ok(()) => {
-                self.committed(content, source, shared.binding(), tx);
-                self.publish(shared.bridge.lock().await.as_ref());
-                let _ = reply.send(Ok(()));
-            }
-            Err(e) => {
-                let _ = reply.send(Err(format!("{e:#}")));
-            }
+        let result = clipboard::write(shared.backend, &content, sequence).await;
+        if self.record_write(&result, content, source, shared.binding(), tx) {
+            self.publish(shared.bridge.lock().await.as_ref());
         }
+        let _ = reply.send(result.map_err(|e| format!("{e:#}")));
     }
 }
 
@@ -230,6 +260,74 @@ pub(super) async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_cloud_write_keeps_the_revision_until_retry_succeeds() {
+        let group = Binding {
+            group: 7,
+            generation: 1,
+        };
+        let (tx, rx) = watch::channel(LocalCopy {
+            binding: group,
+            ..Default::default()
+        });
+        let mut state = ClipboardState::default();
+        state.record_copy(Some("desktop".into()), 10, group, &tx);
+        let revision = rx.borrow().revision;
+        for sequence in [0, 11, 12] {
+            let error =
+                anyhow::anyhow!("SetClipboardData").context(clipboard::ClearedOnWrite(sequence));
+            assert!(state.record_write(&Err(error), "phone".into(), Source::Cloud, group, &tx));
+            // Repeated samples, including an unavailable sequence, must not
+            // invalidate the pending receipt or remove its write guard.
+            for observed in [sequence, 0, sequence] {
+                assert!(!state.record_copy(None, observed, group, &tx));
+                assert_eq!(rx.borrow().revision, revision);
+                assert_eq!(state.cleared_at, sequence);
+            }
+        }
+        assert!(state.record_write(&Ok(()), "phone".into(), Source::Cloud, group, &tx));
+        assert_eq!(state.cleared_at, 0);
+        assert!(!state.record_copy(Some("phone".into()), 13, group, &tx));
+        assert_eq!(rx.borrow().revision, revision + 1);
+        assert!(rx.borrow().content.is_none());
+    }
+
+    #[test]
+    fn local_changes_after_a_failed_write_cancel_the_retry() {
+        let group = Binding {
+            group: 7,
+            generation: 1,
+        };
+        for next in [Some("desktop".into()), Some("new".into()), None] {
+            let (tx, rx) = watch::channel(LocalCopy::default());
+            let mut state = ClipboardState::default();
+            state.record_copy(Some("desktop".into()), 10, group, &tx);
+            let error = anyhow::anyhow!("SetClipboardData").context(clipboard::ClearedOnWrite(11));
+            assert!(state.record_write(&Err(error), "phone".into(), Source::Cloud, group, &tx));
+            // A second clear or unsupported copy is also None, but has a new sequence.
+            assert!(state.record_copy(next.clone(), 12, group, &tx));
+            assert_eq!(rx.borrow().revision, 1);
+            assert_eq!(rx.borrow().content, next);
+        }
+    }
+
+    #[test]
+    fn failure_before_clear_preserves_the_baseline() {
+        let group = Binding {
+            group: 7,
+            generation: 1,
+        };
+        let (tx, rx) = watch::channel(LocalCopy::default());
+        let mut state = ClipboardState::default();
+        state.record_copy(Some("desktop".into()), 10, group, &tx);
+        let error = anyhow::anyhow!("OpenClipboard");
+        assert!(!state.record_write(&Err(error), "phone".into(), Source::Cloud, group, &tx));
+        assert!(!state.record_copy(Some("desktop".into()), 10, group, &tx));
+        assert!(state.record_copy(None, 11, group, &tx));
+        assert_eq!(rx.borrow().revision, 1);
+    }
+
     #[test]
     fn web_and_cloud_writes_never_become_local_copies() {
         let (tx, rx) = watch::channel(LocalCopy::default());
@@ -238,15 +336,18 @@ mod tests {
             generation: 2,
         };
         let mut s = ClipboardState::default();
-        s.record_copy(Some("baseline".into()), group, &tx);
+        s.record_copy(Some("baseline".into()), 0, group, &tx);
         assert!(rx.borrow().content.is_none());
         for source in [Source::Phone, Source::Cloud] {
-            s.record_copy(Some("pending".into()), group, &tx);
-            assert_eq!(rx.borrow().content.as_ref().and_then(Content::text), Some("pending"));
-            s.committed("received".into(), source, group, &tx);
-            assert!(!s.record_copy(Some("received".into()), group, &tx));
+            s.record_copy(Some("pending".into()), 0, group, &tx);
+            assert_eq!(
+                rx.borrow().content.as_ref().and_then(Content::text),
+                Some("pending")
+            );
+            s.record_write(&Ok(()), "received".into(), source, group, &tx);
+            assert!(!s.record_copy(Some("received".into()), 0, group, &tx));
             assert!(rx.borrow().content.is_none());
-            assert!(s.record_copy(None, group, &tx));
+            assert!(s.record_copy(None, 0, group, &tx));
             assert!(s.last.is_none());
         }
     }
@@ -256,16 +357,22 @@ mod tests {
         let mut group = Binding::default();
         group.transition(7);
         let mut state = ClipboardState::default();
-        state.record_copy(None, group, &tx);
-        state.record_copy(Some("retry".into()), group, &tx);
-        assert_eq!(rx.borrow().content.as_ref().and_then(Content::text), Some("retry"));
+        state.record_copy(None, 0, group, &tx);
+        state.record_copy(Some("retry".into()), 0, group, &tx);
+        assert_eq!(
+            rx.borrow().content.as_ref().and_then(Content::text),
+            Some("retry")
+        );
         for next in [7, 9] {
             group.transition(0);
             group.transition(next);
-            state.record_copy(Some("during change".into()), group, &tx);
+            state.record_copy(Some("during change".into()), 0, group, &tx);
             assert!(rx.borrow().content.is_none());
-            state.record_copy(Some("after change".into()), group, &tx);
-            assert_eq!(rx.borrow().content.as_ref().and_then(Content::text), Some("after change"));
+            state.record_copy(Some("after change".into()), 0, group, &tx);
+            assert_eq!(
+                rx.borrow().content.as_ref().and_then(Content::text),
+                Some("after change")
+            );
         }
     }
 
@@ -280,14 +387,25 @@ mod tests {
             send_current: true,
             ..Default::default()
         };
-        s.record_copy(Some("first".into()), b, &tx);
-        assert_eq!(rx.borrow().content.as_ref().and_then(Content::text), Some("first"));
-        s.record_copy(Some("a".repeat(MAX_TEXT_BYTES).into()), b, &tx);
-        assert_eq!(rx.borrow().content.as_ref().and_then(Content::text).unwrap().len(), MAX_TEXT_BYTES);
-        s.record_copy(Some("a".repeat(MAX_TEXT_BYTES + 1).into()), b, &tx);
+        s.record_copy(Some("first".into()), 0, b, &tx);
+        assert_eq!(
+            rx.borrow().content.as_ref().and_then(Content::text),
+            Some("first")
+        );
+        s.record_copy(Some("a".repeat(MAX_TEXT_BYTES).into()), 0, b, &tx);
+        assert_eq!(
+            rx.borrow()
+                .content
+                .as_ref()
+                .and_then(Content::text)
+                .unwrap()
+                .len(),
+            MAX_TEXT_BYTES
+        );
+        s.record_copy(Some("a".repeat(MAX_TEXT_BYTES + 1).into()), 0, b, &tx);
         assert!(rx.borrow().content.is_none());
-        s.record_copy(Some("second".into()), b, &tx);
-        s.record_copy(Some(String::new().into()), b, &tx);
+        s.record_copy(Some("second".into()), 0, b, &tx);
+        s.record_copy(Some(String::new().into()), 0, b, &tx);
         assert!(rx.borrow().content.is_none());
     }
 }

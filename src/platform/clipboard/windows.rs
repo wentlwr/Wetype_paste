@@ -176,11 +176,11 @@ fn sequence_number() -> u32 {
     unsafe { GetClipboardSequenceNumber() }
 }
 
-// Conversion runs without holding the clipboard. Let the next sync tick
-// examine any intervening local copy before retrying the remote delivery.
+// Image conversion and retry backoff run without holding the clipboard.
+// Leave any intervening local copy intact for the next sync tick.
 fn check_sequence(sequence: u32) -> Result<()> {
     if sequence != 0 && sequence_number() != sequence {
-        bail!("图片转换期间 Windows 剪贴板内容已改变");
+        bail!("Windows 剪贴板内容已改变");
     }
     Ok(())
 }
@@ -209,16 +209,26 @@ fn inspect<T>(
     Ok(read(bytes))
 }
 
-pub fn read(images: bool) -> Result<Option<Content>> {
+pub fn read(images: bool) -> Result<(Option<Content>, u32)> {
     let png = png_format()?;
     let clipboard = open_clipboard(0)?;
+    let sequence = sequence_number();
+    let value = read_open(clipboard, images, png, sequence)?;
+    Ok((value, sequence))
+}
+
+fn read_open(
+    clipboard: ClipboardGuard,
+    images: bool,
+    png: u32,
+    sequence: u32,
+) -> Result<Option<Content>> {
     // SAFETY: we hold the clipboard on this thread.
     let available = |format| unsafe { IsClipboardFormatAvailable(format) != 0 };
     if let Some(format) = [png, CF_DIBV5, CF_DIB].into_iter().find(|&f| available(f)) {
         if !images {
             return Ok(None);
         }
-        let sequence = sequence_number();
         return native_cache::image(sequence.into(), || {
             if format == png {
                 return inspect(&clipboard, png, MAX_IMAGE_BYTES, |bytes| {
@@ -297,12 +307,16 @@ fn prepare_bytes(bytes: &[u8]) -> Result<GlobalAllocGuard> {
     Ok(allocation)
 }
 
-pub fn write_text(text: &str) -> Result<()> {
-    write([(CF_UNICODETEXT, prepare_text(text)?)], 0)
+pub fn write_text(text: &str, sequence: u32) -> Result<()> {
+    write([(CF_UNICODETEXT, prepare_text(text)?)], sequence)
 }
 
-pub fn write_image(bytes: &[u8]) -> Result<()> {
-    let sequence = sequence_number();
+pub fn write_image(bytes: &[u8], sequence: u32) -> Result<()> {
+    let sequence = if sequence == 0 {
+        sequence_number()
+    } else {
+        sequence
+    };
     let dib = bitmap::encode(image::decode(bytes)?)?;
     write(
         [
@@ -336,7 +350,8 @@ fn write<const N: usize>(formats: [(u32, GlobalAllocGuard); N], sequence: u32) -
             if index != 0 {
                 break;
             }
-            bail!("写入剪贴板失败：{}", std::io::Error::last_os_error());
+            let error = std::io::Error::last_os_error();
+            return Err(anyhow::Error::new(error).context(super::ClearedOnWrite(sequence_number())));
         }
         allocation.disarm();
     }

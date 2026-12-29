@@ -34,6 +34,17 @@ mod windows;
 /// Upper bound for a clipboard text capture, in bytes.
 pub const MAX_TEXT_CAPTURE: usize = 2 * 1024 * 1024;
 
+/// The previous contents were cleared before the first format failed to write.
+/// The sequence is captured while the writer still holds the clipboard.
+#[derive(Debug)]
+pub(crate) struct ClearedOnWrite(pub u32);
+
+impl std::fmt::Display for ClearedOnWrite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("写入剪贴板失败，剪贴板已清空")
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Backend {
     #[cfg(target_os = "linux")]
@@ -127,26 +138,28 @@ impl Content {
     }
 }
 
-#[cfg(target_os = "macos")]
-use macos as native;
-#[cfg(windows)]
-use windows as native;
-
-pub(crate) async fn read(backend: Backend, images: bool) -> Result<Option<Content>> {
+/// Zero denotes an unavailable sequence number.
+pub(crate) async fn read(backend: Backend, images: bool) -> Result<(Option<Content>, u32)> {
     #[cfg(target_os = "linux")]
     {
-        linux::read(backend, images).await
+        Ok((linux::read(backend, images).await?, 0))
     }
     #[cfg(any(windows, target_os = "macos"))]
     {
         let _ = backend;
-        tokio::task::spawn_blocking(move || native::read(images))
+        #[cfg(windows)]
+        let capture = move || windows::read(images);
+        #[cfg(target_os = "macos")]
+        let capture = move || macos::read(images).map(|value| (value, 0));
+        tokio::task::spawn_blocking(capture)
             .await
             .context("剪贴板读取任务异常退出")?
     }
 }
 
-pub(crate) async fn write(backend: Backend, content: &Content) -> Result<()> {
+pub(crate) async fn write(backend: Backend, content: &Content, sequence: u32) -> Result<()> {
+    #[cfg(not(windows))]
+    let _ = sequence;
     #[cfg(target_os = "linux")]
     {
         match content {
@@ -158,21 +171,27 @@ pub(crate) async fn write(backend: Backend, content: &Content) -> Result<()> {
     {
         let _ = backend;
         let content = content.clone();
-        tokio::task::spawn_blocking(move || match content {
-            Content::Text(text) => native::write_text(&text),
-            Content::Image(png) => native::write_image(&png),
-        })
-        .await
-        .context("剪贴板写入任务异常退出")?
+        #[cfg(windows)]
+        let store = move || match content {
+            Content::Text(text) => windows::write_text(&text, sequence),
+            Content::Image(png) => windows::write_image(&png, sequence),
+        };
+        #[cfg(target_os = "macos")]
+        let store = move || match content {
+            Content::Text(text) => macos::write_text(&text),
+            Content::Image(png) => macos::write_image(&png),
+        };
+        tokio::task::spawn_blocking(store)
+            .await
+            .context("剪贴板写入任务异常退出")?
     }
 }
 
 pub async fn read_text(backend: Backend) -> Result<Option<String>> {
-    Ok(read(backend, false)
-        .await?
-        .and_then(|c| c.text().map(str::to_owned)))
+    let (value, _) = read(backend, false).await?;
+    Ok(value.and_then(|c| c.text().map(str::to_owned)))
 }
 
 pub async fn write_text(backend: Backend, text: &str) -> Result<()> {
-    write(backend, &Content::Text(Arc::from(text))).await
+    write(backend, &Content::Text(Arc::from(text)), 0).await
 }
